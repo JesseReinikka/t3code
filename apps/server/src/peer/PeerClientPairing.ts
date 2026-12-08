@@ -3,6 +3,7 @@ import {
   type AuthSessionId,
   AuthStandardClientScopes,
   EnvironmentHttpApi,
+  isSshPeerAddress,
   type PeerLinkClientPairingCredential,
   type PeerLinkClientPairingInput,
   type PeerLinkClientPairingRequest,
@@ -191,7 +192,9 @@ const make = Effect.gen(function* () {
         message: "This environment is no longer linked to that one.",
       });
     }
-    const { environmentId, label, urls, access, expiresAt } = stored.value;
+    const { environmentId, label, access, expiresAt } = stored.value;
+    // An ssh:// address means this environment's SSH config; a client cannot reach it.
+    const urls = stored.value.urls.filter((url) => !isSshPeerAddress(url));
     if (DateTime.isLessThanOrEqualTo(expiresAt, yield* DateTime.now)) {
       return yield* new PeerLinkError({
         reason: "expired",

@@ -50,6 +50,23 @@ describe("linkRequestAnswerInput", () => {
       }),
     ).toMatchObject({ answer: { urls: ["https://box.ts.net"] } });
   });
+
+  it("needs a pairing code for every address except an ssh:// one", () => {
+    const answerAt = (url: string) =>
+      linkRequestAnswerInput(item, {
+        type: "link",
+        target: { url },
+        access: "auto",
+        pairingCode: " ",
+      });
+
+    expect(answerAt("https://box.ts.net")).toBeNull();
+    expect(answerAt("ssh://box")).toEqual({
+      threadId: item.threadId,
+      turnItemId: item.id,
+      answer: { type: "link", urls: ["ssh://box"], access: "auto" },
+    });
+  });
 });
 
 const presentation = (

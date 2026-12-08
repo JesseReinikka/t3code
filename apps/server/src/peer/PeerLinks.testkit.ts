@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   type AuthMcpClientAccess,
   type ExecutionEnvironmentDescriptor,
+  PeerLinkError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -35,6 +36,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerSshRoutes from "./PeerSshRoutes.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -195,6 +197,42 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
 /**
+ * SSH hosts by name, each forwarded to `forwardTo(peer)`, a served peer's
+ * address unless given, as a real forward to its server would be. Every
+ * closed forward is recorded in `closed`.
+ */
+export const sshHosts = (
+  hosts: Readonly<Record<string, ServedPeer>>,
+  options: {
+    readonly closed?: Ref.Ref<ReadonlyArray<string>>;
+    readonly forwardTo?: (peer: ServedPeer) => string;
+  } = {},
+) => {
+  const hostAt = (destination: string) => {
+    const peer = hosts[destination];
+    return peer === undefined
+      ? Effect.fail(
+          new PeerLinkError({ reason: "unreachable", message: `No SSH host ${destination}.` }),
+        )
+      : Effect.succeed(peer);
+  };
+  const forwardTo = options.forwardTo ?? ((peer: ServedPeer) => peer.url);
+  return Layer.succeed(PeerSshRoutes.PeerSshRoutes, {
+    forward: (destination) => hostAt(destination).pipe(Effect.map(forwardTo)),
+    issuePairingCode: (destination) =>
+      Effect.gen(function* () {
+        const peer = yield* hostAt(destination);
+        const pairing = yield* peer.auth.issuePairingCredential().pipe(Effect.orDie);
+        return { origin: forwardTo(peer), pairingCode: pairing.credential };
+      }),
+    close: (destination) =>
+      options.closed === undefined
+        ? Effect.void
+        : Ref.update(options.closed, (closed) => [...closed, destination]),
+  });
+};
+
+/**
  * The environment that links: its own database and secret store, reaching
  * peers over plain HTTP. Provide it to anything built on its links.
  */
@@ -206,9 +244,10 @@ export const layerLinkingEnvironment = <E = never>(
     E | Layer.Error<typeof Sqlite.layerMemory>
   > = Sqlite.layerMemory,
   settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+  sshRoutes: Layer.Layer<PeerSshRoutes.PeerSshRoutes> = sshHosts({}),
 ) =>
   PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
+    Layer.provideMerge(PeerLinks.layerWith(sshRoutes)),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),
