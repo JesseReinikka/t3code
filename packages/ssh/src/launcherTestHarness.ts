@@ -46,6 +46,8 @@ export const captureLauncherFor = Effect.fn("test.captureLauncher")(function* (
     { alias: "test", hostname: "test.invalid", username: null, port: null },
     undefined,
     runner,
+    undefined,
+    "posix",
   ).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -187,7 +189,7 @@ if [ -n "$TEST_SERVER_UID$TEST_SERVER_RUID" ] && [ "$*" = "-o ruid= -o uid= -p $
   printf '%s %s\\n' "\${TEST_SERVER_RUID:-$(id -u)}" "\${TEST_SERVER_UID:-$(id -u)}"
   exit 0
 fi
-PATH=/usr/bin:/bin exec ps "$@"`,
+PATH="$TEST_REAL_PATH" exec ps "$@"`,
     );
     if (options.recordedKind) {
       const state = NodePath.join(home, ".t3/ssh-launch/test-target");
@@ -246,7 +248,8 @@ ${script}`,
       env: {
         ...process.env,
         HOME: home,
-        PATH: `${bin}:/usr/bin:/bin`,
+        PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        TEST_REAL_PATH: process.env.PATH ?? "/usr/bin:/bin",
         TEST_REAL_NODE: process.execPath,
         TEST_CLEAR_MARKER: options.clearMarkerOnReady ? "1" : "0",
         TEST_CLOCK_JUMP: options.clockJump === undefined ? "" : String(options.clockJump),
