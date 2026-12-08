@@ -1,6 +1,7 @@
 import {
   type EnvironmentId,
   isMovedThreadId,
+  isSshPeerAddress,
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
@@ -354,7 +355,8 @@ export function linkThroughRoutes(input: {
         viaEnvironmentId: host.environmentId,
         environmentId: link.environmentId,
         label: link.label,
-        urls: link.urls,
+        // An ssh:// address means the host's own SSH config, so only the host can use it.
+        urls: link.urls.filter((url) => !isSshPeerAddress(url)),
       });
     }
   }

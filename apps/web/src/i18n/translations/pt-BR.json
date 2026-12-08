@@ -23780,5 +23780,10 @@
   "db7510b9fd01d062": "Substituições",
   "4b0d04596075e4c8": "Todos os repositórios usam a conta padrão. Adicione uma substituição para usar outro login em um proprietário ou repositório.",
   "1c62629150f90c20": "Todos os repositórios deste proprietário",
-  "d474542c17ada902": "Adicionar substituição"
+  "d474542c17ada902": "Adicionar substituição",
+  "05de5d1179de534b": [
+    "Ou informe ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " e um host SSH para vincular por SSH com as chaves SSH deste ambiente. Não é preciso código de pareamento."
+  ]
 }

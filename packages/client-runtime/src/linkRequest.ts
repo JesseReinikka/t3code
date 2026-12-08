@@ -9,6 +9,7 @@ import {
   type PeerLinkSummary,
   resolveEnvironmentMachineKind,
   type ServerConfig,
+  isSshPeerAddress,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
@@ -480,9 +481,12 @@ export function linkRequestDisplay(
   }
 }
 
+/** Whether linking at `address` needs a pairing code: an `ssh://` address gets one over SSH. */
+export const linkNeedsPairingCode = (address: string) => !isSshPeerAddress(address);
+
 /**
- * Builds the RPC payload for an answer. A link with a blank code returns null,
- * since the server rejects it; callers keep Link disabled instead.
+ * Builds the RPC payload for an answer. A link with a blank code where one is
+ * needed returns null, since the server rejects it; callers keep Link disabled instead.
  */
 export function linkRequestAnswerInput(
   item: Pick<LinkRequestItem, "id" | "threadId">,
@@ -501,25 +505,19 @@ export function linkRequestAnswerInput(
 ): PeerLinkRequestAnswerInput | null {
   const base = { threadId: item.threadId, turnItemId: item.id };
   if (answer.type !== "link") return { ...base, answer };
-  const pairingCode = answer.pairingCode.trim();
-  if (pairingCode.length === 0) return null;
   const { target } = answer;
-  if ("url" in target) {
-    const url = target.url.trim();
-    if (url.length === 0) return null;
-    return { ...base, answer: { type: "link", urls: [url], access: answer.access, pairingCode } };
-  }
-  const [first, ...rest] = target.urls;
-  if (first === undefined) return null;
+  const [first, ...rest] = "url" in target ? [target.url.trim()] : target.urls;
+  if (first === undefined || first.length === 0) return null;
+  const pairingCode = answer.pairingCode.trim();
+  if (pairingCode.length === 0 && linkNeedsPairingCode(first)) return null;
   return {
     ...base,
     answer: {
       type: "link",
-      environmentId: target.environmentId,
-      label: target.label,
+      ...("url" in target ? {} : { environmentId: target.environmentId, label: target.label }),
       urls: [first, ...rest],
       access: answer.access,
-      pairingCode,
+      ...(pairingCode.length === 0 ? {} : { pairingCode }),
     },
   };
 }

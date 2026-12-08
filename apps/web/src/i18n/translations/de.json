@@ -23842,5 +23842,10 @@
   "db7510b9fd01d062": "Überschreibungen",
   "4b0d04596075e4c8": "Jedes Repository verwendet das Standardkonto. Füge eine Überschreibung hinzu, um für einen Besitzer oder ein Repository eine andere Anmeldung zu verwenden.",
   "1c62629150f90c20": "Alle Repositorys dieses Besitzers",
-  "d474542c17ada902": "Überschreibung hinzufügen"
+  "d474542c17ada902": "Überschreibung hinzufügen",
+  "05de5d1179de534b": [
+    "Oder gib ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " und einen SSH-Host ein, um über SSH mit den SSH-Schlüsseln dieser Umgebung zu verknüpfen. Kein Kopplungscode nötig."
+  ]
 }
