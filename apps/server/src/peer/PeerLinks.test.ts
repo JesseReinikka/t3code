@@ -33,7 +33,9 @@ import {
   layerLinkingEnvironment,
   servePeer,
   type ServedPeer,
+  sshHosts,
 } from "./PeerLinks.testkit.ts";
+import type * as PeerSshRoutes from "./PeerSshRoutes.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
@@ -82,8 +84,9 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  sshRoutes?: Layer.Layer<PeerSshRoutes.PeerSshRoutes>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, sshRoutes).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
@@ -636,4 +639,73 @@ it.effect(
         ).toMatchObject({ urls: [b.url] });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links over SSH with a pairing code issued there, and closes the forward on unlink", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { closed }));
+
+      const linked = yield* a.links.link({ url: "SSH://box/", access: "auto" });
+
+      expect(linked).toMatchObject({ environmentId: box.environmentId, urls: ["ssh://box"] });
+      expect((yield* a.links.resolve(box.environmentId)).url).toBe(b.url);
+      expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
+      expect(yield* Ref.get(closed)).toEqual(["box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links over SSH to the picked machine although its forward is on this machine", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const forwardTo = (peer: ServedPeer) => peer.url.replace("127.0.0.1", "localhost");
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { forwardTo }));
+
+      const linked = yield* a.links.link({
+        url: "ssh://box",
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+
+      expect(linked.urls).toEqual(["ssh://box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links at its first address while an SSH alternate is offline", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop, undefined, sshHosts({}));
+      const pairing = yield* b.auth.issuePairingCredential();
+
+      const linked = yield* a.links.link({
+        url: b.url,
+        alternateUrls: ["ssh://offline"],
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+
+      expect(linked.urls).toEqual([b.url, "ssh://offline"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("needs a pairing code to link at an http or https address", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+
+      const refused = yield* a.links.link({ url: b.url, access: "auto" }).pipe(Effect.flip);
+
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(yield* linkedSessions(b)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
