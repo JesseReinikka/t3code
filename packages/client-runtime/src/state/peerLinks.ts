@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isMovedThreadId,
+  isSshPeerAddress,
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -413,7 +414,8 @@ export function linkThroughRoutes(input: {
         viaEnvironmentId: host.environmentId,
         environmentId: link.environmentId,
         label: link.label,
-        urls: link.urls,
+        // An ssh:// address means the host's own SSH config, so only the host can use it.
+        urls: link.urls.filter((url) => !isSshPeerAddress(url)),
       });
     }
   }
