@@ -74,7 +74,7 @@ const runServerCommand = Effect.fnUntraced(function* (
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
   if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
-  return yield* stopOnLauncherLoss(run).pipe(
+  return yield* stopOnLauncherLoss(run, { shutdownFd: config.desktopShutdownFd }).pipe(
     Effect.catchTags({
       MigrationError: (cause) =>
         Effect.fail(cause.kind === "BadState" ? new IncompatibleDatabaseError({ cause }) : cause),
