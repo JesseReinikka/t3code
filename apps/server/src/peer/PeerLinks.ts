@@ -970,3 +970,6 @@ export const layerWith = <E, R>(sshRoutes: Layer.Layer<PeerSshRoutes.PeerSshRout
   Layer.effect(PeerLinks, make).pipe(Layer.provide(sshRoutes));
 
 export const layer = layerWith(PeerSshRoutes.layer);
+
+/** For one CLI command, whose SSH forwards never stop a server the running server owns. */
+export const layerForCommand = layerWith(PeerSshRoutes.layerForCommand);
