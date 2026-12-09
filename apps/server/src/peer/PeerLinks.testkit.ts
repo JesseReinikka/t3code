@@ -196,15 +196,16 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
 /**
- * SSH hosts by name, each forwarded to `forwardTo(peer)`, a served peer's
- * address unless given, as a real forward to its server would be. Every
- * closed forward is recorded in `closed`.
+ * SSH hosts by name, forwarded to `forwardTo(peer)` (the peer's own address by
+ * default). A name in `connections` shares the named host's connection, as
+ * `me@box:22` and `box` do; every closed forward is recorded in `closed`.
  */
 export const sshHosts = (
   hosts: Readonly<Record<string, ServedPeer>>,
   options: {
     readonly closed?: Ref.Ref<ReadonlyArray<string>>;
     readonly forwardTo?: (peer: ServedPeer) => string;
+    readonly connections?: Readonly<Record<string, string>>;
   } = {},
 ) => {
   const hostAt = (destination: string) => {
@@ -224,6 +225,8 @@ export const sshHosts = (
         const pairing = yield* peer.auth.issuePairingCredential().pipe(Effect.orDie);
         return { origin: forwardTo(peer), pairingCode: pairing.credential };
       }),
+    connectionOf: (destination) =>
+      Effect.succeed(options.connections?.[destination] ?? destination),
     close: (destination) =>
       options.closed === undefined
         ? Effect.void

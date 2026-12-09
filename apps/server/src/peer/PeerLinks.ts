@@ -158,6 +158,12 @@ const decodeUrls = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array
 const encodeUrls = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccess = Schema.decodeUnknownEffect(AuthMcpClientAccess);
 
+const sshDestinations = (addresses: ReadonlyArray<string>) =>
+  addresses.flatMap((address) => {
+    const destination = sshPeerDestination(address);
+    return destination === undefined ? [] : [destination];
+  });
+
 /** Fails with a fixed storage error that keeps its cause; the log gets the details. */
 const failStorage = (cause: unknown) =>
   Effect.logWarning("Peer link storage failed", cause).pipe(
@@ -371,18 +377,28 @@ const make = Effect.gen(function* () {
     return { origin, pairingCode: pairing.pairingCode };
   });
 
-  /** Closes the forwards of the `ssh://` ones among `addresses` that no stored link uses. */
+  /**
+   * Closes the forwards of the `ssh://` ones among `addresses` whose SSH connection no stored
+   * link uses. Another spelling of a linked host shares its connection, so it stays open.
+   */
   const releaseSshForwards = Effect.fn("PeerLinks.releaseSshForwards")(
     function* (addresses: ReadonlyArray<string>) {
       const stored = yield* Effect.forEach(yield* readRows, (row) => decodeUrls(row.urls_json));
-      const used = new Set(stored.flat());
-      const unused = addresses.flatMap((address) => {
-        const destination = sshPeerDestination(address);
-        return destination === undefined || used.has(sshPeerAddress(destination))
-          ? []
-          : [destination];
-      });
-      yield* Effect.forEach(unused, sshRoutes.close, { discard: true });
+      const linked = new Set(
+        yield* Effect.forEach(sshDestinations(stored.flat()), sshRoutes.connectionOf),
+      );
+      yield* Effect.forEach(
+        sshDestinations(addresses),
+        (destination) =>
+          sshRoutes
+            .connectionOf(destination)
+            .pipe(
+              Effect.flatMap((connection) =>
+                linked.has(connection) ? Effect.void : sshRoutes.close(destination),
+              ),
+            ),
+        { discard: true },
+      );
     },
     (effect) => Effect.ignore(effect),
   );
