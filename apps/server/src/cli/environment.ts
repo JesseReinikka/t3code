@@ -59,7 +59,7 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
       Effect.fail(new CliError.UserError({ cause: error, userMessage: error.message })),
     ),
     Effect.provide(
-      PeerLinks.layer.pipe(
+      PeerLinks.layerForCommand.pipe(
         Layer.provide(Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig)),
         Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         Layer.provide(
