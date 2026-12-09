@@ -85,30 +85,25 @@ const make = Effect.gen(function* () {
     );
 
   return PeerSshRoutes.of({
-    forward: (destination) =>
-      open(destination, false).pipe(
-        Effect.map((forwarded) => forwarded.httpBaseUrl),
-        Effect.forkIn(scope),
-        Effect.flatMap(Fiber.join),
-      ),
-    issuePairingCode: (destination) =>
-      open(destination, true).pipe(
-        Effect.flatMap((forwarded) =>
-          forwarded.pairingToken === null
-            ? Effect.fail(unreachableOverSsh(destination, "it issued no pairing code."))
-            : Effect.succeed({
-                origin: forwarded.httpBaseUrl,
-                pairingCode: forwarded.pairingToken,
-              }),
-        ),
-      ),
-    close: (destination) =>
-      manager.disconnectEnvironment(sshTarget(destination)).pipe(
+    forward: Effect.fn("PeerSshRoutes.forward")(function* (destination) {
+      const opening = yield* open(destination, false).pipe(Effect.forkIn(scope));
+      return (yield* Fiber.join(opening)).httpBaseUrl;
+    }),
+    issuePairingCode: Effect.fn("PeerSshRoutes.issuePairingCode")(function* (destination) {
+      const forwarded = yield* open(destination, true);
+      if (forwarded.pairingToken === null) {
+        return yield* unreachableOverSsh(destination, "it issued no pairing code.");
+      }
+      return { origin: forwarded.httpBaseUrl, pairingCode: forwarded.pairingToken };
+    }),
+    close: Effect.fn("PeerSshRoutes.close")(function* (destination) {
+      yield* manager.disconnectEnvironment(sshTarget(destination)).pipe(
         Effect.provide(sshServices),
         Effect.catch((cause) =>
           Effect.logWarning("Could not close an unlinked SSH forward", { destination, cause }),
         ),
-      ),
+      );
+    }),
   });
 });
 
