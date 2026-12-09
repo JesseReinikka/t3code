@@ -1,6 +1,7 @@
 import { type DesktopSshEnvironmentTarget, PeerLinkError } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as SshAuth from "@t3tools/ssh/auth";
+import { resolveSshConnectionKey } from "@t3tools/ssh/command";
 import * as SshTunnel from "@t3tools/ssh/tunnel";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
@@ -38,7 +39,12 @@ export class PeerSshRoutes extends Context.Service<
     readonly forward: (destination: string) => Effect.Effect<string, PeerLinkError>;
     /** A pairing code from the T3 Code server at `destination`, forwarding to it first. */
     readonly issuePairingCode: (destination: string) => Effect.Effect<SshPairing, PeerLinkError>;
-    /** Closes the forward, and stops the server there when a forward started it. */
+    /** The SSH connection `destination` reaches. Every spelling of one host gives the same value. */
+    readonly connectionOf: (destination: string) => Effect.Effect<string, PeerLinkError>;
+    /**
+     * Closes the forward to `destination`'s connection, and stops the server there when a forward
+     * started it, whichever spelling opened it.
+     */
     readonly close: (destination: string) => Effect.Effect<void>;
   }
 >()("t3/peer/PeerSshRoutes") {}
@@ -95,6 +101,12 @@ const make = Effect.gen(function* () {
         return yield* unreachableOverSsh(destination, "it issued no pairing code.");
       }
       return { origin: forwarded.httpBaseUrl, pairingCode: forwarded.pairingToken };
+    }),
+    connectionOf: Effect.fn("PeerSshRoutes.connectionOf")(function* (destination) {
+      return yield* resolveSshConnectionKey(sshTarget(destination)).pipe(
+        Effect.provide(sshServices),
+        Effect.mapError((error) => unreachableOverSsh(destination, error.message)),
+      );
     }),
     close: Effect.fn("PeerSshRoutes.close")(function* (destination) {
       yield* manager.disconnectEnvironment(sshTarget(destination)).pipe(

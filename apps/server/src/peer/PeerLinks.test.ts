@@ -583,6 +583,45 @@ it.effect("links over SSH with a pairing code issued there, and closes the forwa
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("keeps a linked SSH host's forward when another spelling of it is refused", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(
+        laptop,
+        undefined,
+        sshHosts({ box: b, "me@box:22": b }, { closed, connections: { "me@box:22": "box" } }),
+      );
+      yield* a.links.link({ url: "ssh://box", access: "auto" });
+
+      const refused = yield* a.links
+        .link({ url: "ssh://me@box:22", access: "auto" })
+        .pipe(Effect.flip);
+
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(yield* Ref.get(closed)).toEqual([]);
+      expect((yield* a.links.resolve(box.environmentId)).url).toBe(b.url);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("closes the forward of an SSH link that fails", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { closed }));
+
+      yield* a.links
+        .link({ url: "ssh://box", access: "auto", expectedEnvironmentId: laptop.environmentId })
+        .pipe(Effect.flip);
+
+      expect(yield* Ref.get(closed)).toEqual(["box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("links over SSH to the picked machine although its forward is on this machine", () =>
   Effect.scoped(
     Effect.gen(function* () {
