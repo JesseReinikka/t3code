@@ -2,6 +2,7 @@ import { type DesktopSshEnvironmentTarget, PeerLinkError } from "@t3tools/contra
 import * as NetService from "@t3tools/shared/Net";
 import * as SshAuth from "@t3tools/ssh/auth";
 import { resolveSshConnectionKey } from "@t3tools/ssh/command";
+import { readOrCreateLauncherId } from "@t3tools/ssh/launcherId";
 import * as SshTunnel from "@t3tools/ssh/tunnel";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
@@ -9,13 +10,14 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Fiber from "effect/Fiber";
-import type * as FileSystem from "effect/FileSystem";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import type * as Path from "effect/Path";
+import * as Path from "effect/Path";
 import type * as HttpClient from "effect/http/HttpClient";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { ServerConfig } from "../config.ts";
 
 /** A pairing code issued by the T3 Code server on an SSH host, and the forward it came through. */
 export interface SshPairing {
@@ -119,22 +121,46 @@ const make = Effect.gen(function* () {
   });
 });
 
-// Remote servers record this as their owner. One per process, so a CLI run that exits never
-// stops a server the running server started, as a shared ID would.
-const layerSshEnvironmentManager = Layer.unwrap(
-  SecureRandom.SecureRandom.pipe(
-    Effect.flatMap((random) => random.randomBytes(16)),
-    Effect.orDie,
-    Effect.map((bytes) =>
-      SshTunnel.SshEnvironmentManager.layer({
-        resolveCliRunner: Effect.succeed({ archiveVersion: packageJson.version }),
-        resolveLauncherId: Effect.succeed(Hex.encode(bytes)),
-      }),
+// Remote servers record the launcher ID as their owner: only its owner stops a server.
+const layerWithLauncherId = <E, R>(launcherId: Effect.Effect<Effect.Effect<string | null>, E, R>) =>
+  Layer.effect(PeerSshRoutes, make).pipe(
+    Layer.provide(
+      Layer.unwrap(
+        Effect.map(launcherId, (resolveLauncherId) =>
+          SshTunnel.SshEnvironmentManager.layer({
+            resolveCliRunner: Effect.succeed({ archiveVersion: packageJson.version }),
+            resolveLauncherId,
+          }),
+        ),
+      ),
     ),
-  ),
+    Layer.provide(Layer.mergeAll(NetService.layer, SshAuth.SshPasswordPrompt.disabledLayer)),
+  );
+
+/**
+ * The running server's launcher ID: one per data folder, so after a crash the next run owns
+ * the servers its links started, and another data folder never does.
+ */
+export const serverLauncherId = Effect.gen(function* () {
+  const { stateDir } = yield* ServerConfig;
+  const path = yield* Path.Path;
+  const services = yield* Effect.context<FileSystem.FileSystem | SecureRandom.SecureRandom>();
+  return yield* Effect.cached(
+    // Not the desktop's own `ssh-launcher-id`: an unlink must not stop a server it uses.
+    readOrCreateLauncherId(path.join(stateDir, "peer-ssh-launcher-id")).pipe(
+      Effect.provide(services),
+    ),
+  );
+});
+
+/** One CLI command's launcher ID, its own, so its exit never stops a server the running server owns. */
+export const commandLauncherId = SecureRandom.SecureRandom.pipe(
+  Effect.flatMap((random) => random.randomBytes(16)),
+  Effect.orDie,
+  Effect.map((bytes) => Effect.succeed(Hex.encode(bytes))),
 );
 
-export const layer = Layer.effect(PeerSshRoutes, make).pipe(
-  Layer.provide(layerSshEnvironmentManager),
-  Layer.provide(Layer.mergeAll(NetService.layer, SshAuth.SshPasswordPrompt.disabledLayer)),
-);
+export const layer = layerWithLauncherId(serverLauncherId);
+
+/** For one CLI command; see `commandLauncherId`. */
+export const layerForCommand = layerWithLauncherId(commandLauncherId);
