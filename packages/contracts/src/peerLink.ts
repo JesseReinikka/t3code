@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import type { DesktopSshEnvironmentTarget } from "./ipc.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -60,6 +61,19 @@ export const isSshPeerAddress = (address: string) => sshPeerDestination(address)
 
 /** The link address that reaches `destination` over SSH. */
 export const sshPeerAddress = (destination: string) => `${SSH_PEER_ADDRESS_SCHEME}${destination}`;
+
+/**
+ * The destination a saved desktop SSH route connects to, as the desktop does: its alias, under
+ * the user and port the route pins. Only the SSH configuration that saved it resolves the alias.
+ */
+export const sshTargetDestination = (target: DesktopSshEnvironmentTarget) => {
+  const host = target.alias || target.hostname;
+  return [
+    target.username === null ? "" : `${target.username}@`,
+    host.includes(":") ? `[${host}]` : host,
+    target.port === null ? "" : `:${target.port}`,
+  ].join("");
+};
 
 export const PeerLinkCreateInput = Schema.Struct({
   /**
