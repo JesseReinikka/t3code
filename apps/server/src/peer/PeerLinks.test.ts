@@ -21,16 +21,20 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  linkTo,
   servePeer,
   type ServedPeer,
   sshHosts,
@@ -55,6 +59,16 @@ const ProbeToolkit = Toolkit.make(
     failure: OrchestratorMcpFailure,
     failureMode: "return",
   }),
+  Tool.make("modify", {
+    description: "A write.",
+    success: Schema.Boolean,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService.ThreadManagementService,
+    ],
+  }),
 );
 
 const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
@@ -74,10 +88,21 @@ const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
       new OrchestratorMcpFailure({ code: "thread_not_found", message: "No such thread." }),
     ),
   ),
+  modify: McpToolAccess.writes(() => Effect.succeed(true), { linkedCallers: "allowed" }),
 });
 
 const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
-  servePeer(descriptor, McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers));
+  servePeer(
+    descriptor,
+    McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers).pipe(
+      // A linked caller has no thread here, so a write never reads one.
+      Layer.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.die("a linked caller has no thread here"),
+        }),
+      ),
+    ),
+  );
 
 /** Environment A, which links to B. */
 const makeA = (
@@ -111,6 +136,45 @@ const probe = (
   });
 
 const linkedSessions = (b: ServedPeer) => b.linkedSessions;
+
+/** What `token` gets from B's own MCP server when it calls B's write tool directly. */
+const writeWith = (b: ServedPeer, token: string) =>
+  Effect.gen(function* () {
+    const post = (method: string, params: object, session = "") =>
+      HttpClient.execute(
+        HttpClientRequest.post(`${b.url}/mcp`).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: `Bearer ${token}`,
+            accept: "application/json, text/event-stream",
+            ...(session === "" ? {} : { "mcp-session-id": session }),
+          }),
+          HttpClientRequest.setBody(
+            HttpBody.text(
+              JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+              "application/json",
+            ),
+          ),
+        ),
+      );
+    const started = yield* post("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "retired-token-check", version: "1" },
+    });
+    if (started.status === 401) return "unauthorized";
+    yield* started.text;
+    const called = yield* post(
+      "tools/call",
+      { name: "modify", arguments: {} },
+      started.headers["mcp-session-id"],
+    );
+    if (called.status === 401) return "unauthorized";
+    const text = yield* called.text;
+    const answer = JSON.parse(text.startsWith("{") ? text : text.split("data:").at(-1)!) as {
+      readonly result?: { readonly isError?: boolean };
+    };
+    return answer.result !== undefined && answer.result.isError !== true ? "wrote" : "refused";
+  }).pipe(Effect.orDie, Effect.provide(FetchHttpClient.layer));
 
 /** Another environment on a socket of its own, answering as `descriptor`. */
 const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
@@ -563,6 +627,103 @@ it.effect(
         ).toMatchObject({ urls: [b.url] });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** Links A to B over `route` at `access`, as linking again from Settings does. */
+const linkOver = (
+  route: "http" | "ssh",
+  a: Effect.Success<ReturnType<typeof makeA>>,
+  b: ServedPeer,
+  access: "full-access" | "read-only",
+) => (route === "ssh" ? a.links.link({ url: "ssh://box", access }) : linkTo(a.links, b, access));
+
+it.effect.each(["http", "ssh"] as const)(
+  "ends the previous session when a link is renewed with less access, then unlink ends the new one (%s)",
+  (route) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop, undefined, sshHosts({ box: b }));
+        yield* linkOver(route, a, b, "full-access");
+        const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+        expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+
+        yield* linkOver(route, a, b, "read-only");
+        const readOnly = (yield* a.links.resolve(box.environmentId)).token;
+
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+        expect(yield* writeWith(b, readOnly)).toBe("refused");
+        expect(yield* a.links.unlink(box.environmentId)).toEqual({
+          removed: true,
+          endedThere: true,
+        });
+        expect(yield* writeWith(b, readOnly)).toBe("unauthorized");
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+        expect(yield* linkedSessions(b)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["http", "ssh"] as const)(
+  "keeps a link unchanged when its peer cannot end the previous session (%s)",
+  (route) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop, undefined, sshHosts({ box: b }));
+        yield* linkOver(route, a, b, "full-access");
+        const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+        yield* Ref.set(b.revocationsFail, true);
+
+        const refused = yield* linkOver(route, a, b, "read-only").pipe(Effect.flip);
+
+        expect(refused).toMatchObject({ reason: "unreachable" });
+        expect(yield* a.links.get(box.environmentId)).toMatchObject(
+          Option.some({ access: "full-access" }),
+        );
+        expect((yield* a.links.resolve(box.environmentId)).token).toBe(fullAccess);
+        expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+        yield* Ref.set(b.revocationsFail, false);
+        yield* linkOver(route, a, b, "read-only");
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("ends a moved link's previous session only at the addresses it had", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const moved = yield* serveApart(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b, "full-access");
+      const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+      const moveTo = (access: "read-only") =>
+        moved.auth.issuePairingCredential().pipe(
+          Effect.flatMap((pairing) =>
+            a.links.link({
+              url: moved.url,
+              pairingCode: pairing.credential,
+              access,
+              expectedEnvironmentId: box.environmentId,
+            }),
+          ),
+        );
+      yield* Ref.set(b.revocationsFail, true);
+
+      const refused = yield* moveTo("read-only").pipe(Effect.flip);
+
+      expect(refused).toMatchObject({ reason: "unreachable" });
+      expect(yield* a.links.get(box.environmentId)).toMatchObject(
+        Option.some({ urls: [b.url], access: "full-access" }),
+      );
+      expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+      expect(yield* linkedSessions(moved)).toEqual([]);
+      yield* Ref.set(b.revocationsFail, false);
+      expect(yield* moveTo("read-only")).toMatchObject({ urls: [moved.url] });
+      expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("links over SSH with a pairing code issued there, and closes the forward on unlink", () =>

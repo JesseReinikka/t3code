@@ -423,6 +423,62 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
     );
 
+  /** Ends the session `token` holds at `origin`, which has answered as the token's peer. */
+  const revokeAt = (origin: string, token: string) =>
+    clientFor(origin).pipe(
+      Effect.flatMap((client) =>
+        client.mcpOAuth
+          .revoke({ payload: { token: Redacted.make(token) } })
+          .pipe(Effect.timeout(probeTimeout(origin))),
+      ),
+    );
+
+  /** Best effort: a peer that is gone or too old to revoke lets its session expire instead. */
+  const revokeAtPeer = Effect.fn("PeerLinks.revokeAtPeer")(
+    function* (environmentId: EnvironmentId, urlsJson: string, token: string) {
+      const urls = yield* decodeUrls(urlsJson);
+      // A race over no addresses never settles.
+      if (urls.length === 0) return false;
+      yield* Effect.raceAll(
+        urls.map((url) =>
+          // An address can change hands after linking; only the linked peer may see the token.
+          answersAs(url, environmentId).pipe(
+            Effect.flatMap(Effect.fromOption),
+            Effect.flatMap(({ origin }) => revokeAt(origin, token)),
+          ),
+        ),
+      );
+      return true;
+    },
+    Effect.catchCause((cause) =>
+      Effect.logDebug("The peer did not revoke a link's session", { cause }).pipe(Effect.as(false)),
+    ),
+  );
+
+  /**
+   * Ends the session of `previous`, the link a renewal replaces, at the addresses it was trusted
+   * with. A renewal may grant less, so its token is kept until that session has ended.
+   */
+  const endPreviousSession = Effect.fn("PeerLinks.endPreviousSession")(function* (
+    previous: PeerLinkRow,
+    peer: { readonly environmentId: EnvironmentId; readonly label: string },
+  ) {
+    const token = yield* secrets.get(previous.secret_name).pipe(Effect.catch(failStorage));
+    const ended =
+      Option.isSome(token) &&
+      (yield* revokeAtPeer(
+        peer.environmentId,
+        previous.urls_json,
+        new TextDecoder().decode(token.value),
+      ));
+    if (!ended) {
+      return yield* new PeerLinkError({
+        reason: "unreachable",
+        message: `${peer.label} did not end the session of its previous link at the link's addresses, so the link is unchanged. Try again while one answers, or forget the link and revoke its session in ${peer.label}'s Settings → Sharing & access.`,
+      });
+    }
+  });
+
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
     function* (
@@ -677,6 +733,11 @@ const make = Effect.gen(function* () {
         { access: input.access, pairingCode: pairing.pairingCode },
         `${LINK_CLIENT_NAME_PREFIX}${self.label}`,
       );
+      if (Option.isSome(row)) {
+        yield* endPreviousSession(row.value, peer).pipe(
+          Effect.onError(() => revokeAt(pairing.origin, issued.access_token).pipe(Effect.ignore)),
+        );
+      }
       const now = yield* DateTime.now;
       const linked: PeerLink = {
         environmentId: peer.environmentId,
@@ -720,7 +781,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.catch(failStorage));
         return previous;
       }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
-      // Linking again replaces the old token. A racing link may leave its own
+      // The old token's session ended above. A racing link may leave its own
       // behind; it is unused either way.
       if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
         yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
@@ -799,38 +860,6 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-
-  /** Best effort: a peer that is gone or too old to revoke lets its session expire instead. */
-  const revokeAtPeer = Effect.fn("PeerLinks.revokeAtPeer")(
-    function* (environmentId: EnvironmentId, urlsJson: string, token: string) {
-      const urls = yield* decodeUrls(urlsJson);
-      // A race over no addresses never settles.
-      if (urls.length === 0) return false;
-      yield* Effect.raceAll(
-        urls.map((url) =>
-          // An address can change hands after linking; only the linked peer may see the token.
-          answersAs(url, environmentId).pipe(
-            Effect.flatMap(Effect.fromOption),
-            Effect.flatMap(({ origin }) =>
-              clientFor(origin).pipe(
-                Effect.flatMap((client) =>
-                  client.mcpOAuth
-                    .revoke({ payload: { token: Redacted.make(token) } })
-                    .pipe(Effect.timeout(probeTimeout(origin))),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      return true;
-    },
-    Effect.catchCause((cause) =>
-      Effect.logDebug("The unlinked peer did not revoke the link's session", { cause }).pipe(
-        Effect.as(false),
-      ),
-    ),
-  );
 
   const unlink: PeerLinks["Service"]["unlink"] = Effect.fn("PeerLinks.unlink")(
     function* (environmentId) {
