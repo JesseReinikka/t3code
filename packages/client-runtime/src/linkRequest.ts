@@ -3,6 +3,7 @@ import {
   type AuthMcpClientAccess,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ExecutionEnvironmentPlatformOs,
   type OrchestrationV2TurnItem,
   type PeerLinkRequestAnswerInput,
   type PeerLinkName,
@@ -10,10 +11,13 @@ import {
   resolveEnvironmentMachineKind,
   type ServerConfig,
   isSshPeerAddress,
+  sshPeerAddress,
+  sshTargetDestination,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
 
+import type { ConnectionRoute } from "./connection/catalog.ts";
 import {
   connectionErrorText,
   type EnvironmentConnectionPresentation,
@@ -98,13 +102,44 @@ export interface LinkableMachine {
     readonly connection: EnvironmentConnectionPresentation;
   } | null;
   /**
-   * Where the client knows it answers, most preferred first: the addresses it
-   * reports, then its saved routes, then its T3 Connect address. The server
-   * keeps only those that answer as this machine. Empty for a machine reached
-   * only over SSH or loopback, which name this client's device.
+   * Where it answers, most preferred first: its reported addresses, saved routes, then T3 Connect.
+   * From an environment sharing this client's SSH configuration, a machine with SSH routes is
+   * reached through its saved routes alone, in order. Elsewhere, SSH and loopback name nothing.
    */
   readonly urls: ReadonlyArray<string>;
 }
+
+const OS_OF_NODE_PLATFORM: Record<string, ExecutionEnvironmentPlatformOs> = {
+  win32: "windows",
+  darwin: "darwin",
+  linux: "linux",
+};
+
+/**
+ * Whether the environment linking reads this desktop client's SSH configuration, so its saved
+ * SSH routes reach a machine from there: it is the client's own local environment, on the
+ * client's own OS. A WSL backend reads another, as does every other machine.
+ */
+export const sharesClientSshConfig = (input: {
+  readonly local: boolean;
+  readonly sourceOs: ExecutionEnvironmentPlatformOs | undefined;
+  /** The desktop host's Node platform; undefined outside the desktop app. */
+  readonly clientPlatform: string | undefined;
+}): boolean =>
+  input.local &&
+  input.sourceOs !== undefined &&
+  input.clientPlatform !== undefined &&
+  OS_OF_NODE_PLATFORM[input.clientPlatform] === input.sourceOs;
+
+/** The address a saved route gives a link, or null for one that names nothing to the server. */
+const routeLinkAddress = (route: ConnectionRoute, sharesSshConfig: boolean) => {
+  if (route.target._tag === "RelayConnectionTarget") return null;
+  const profile = Option.getOrNull(route.profile);
+  if (profile?._tag === "SshConnectionProfile") {
+    return sharesSshConfig ? sshPeerAddress(sshTargetDestination(profile.target)) : null;
+  }
+  return routeHttpBaseUrl(route);
+};
 
 /** A loopback address names whichever machine opens it: the linking server, not this one. */
 const isLoopbackUrl = (url: string) => {
@@ -126,7 +161,10 @@ export function linkableMachines(input: {
   readonly threadEnvironmentId: EnvironmentId | null;
   readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">>;
   readonly connect: ReadonlyMap<string, RelayDiscoveredEnvironment>;
+  /** Whether the linking environment shares this client's SSH configuration; see `sharesClientSshConfig`. */
+  readonly sharesSshConfig?: boolean;
 }): ReadonlyArray<LinkableMachine> {
+  const sharesSshConfig = input.sharesSshConfig ?? false;
   const linkedIds = new Set(
     input.links.flatMap((link) => (link.status === "expired" ? [] : [link.environmentId])),
   );
@@ -136,10 +174,14 @@ export function linkableMachines(input: {
       const reported = (environment.serverConfig?.directEndpoints ?? []).map(
         (endpoint) => endpoint.httpBaseUrl,
       );
-      const routes = connectionRoutes(environment.entry).flatMap((route) => {
-        const url = route.target._tag === "RelayConnectionTarget" ? null : routeHttpBaseUrl(route);
+      const savedRoutes = connectionRoutes(environment.entry);
+      const routes = savedRoutes.flatMap((route) => {
+        const url = routeLinkAddress(route, sharesSshConfig);
         return url === null ? [] : [url];
       });
+      // The user reaches it over SSH: its own saved routes, not what it advertises.
+      const overSsh =
+        sharesSshConfig && savedRoutes.some((route) => route.target._tag === "SshConnectionTarget");
       const connect = input.connect.get(environment.environmentId)?.environment.endpoint;
       return {
         environmentId: environment.environmentId,
@@ -150,11 +192,11 @@ export function linkableMachines(input: {
         linked: linkedIds.has(environment.environmentId),
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
         urls: [
-          ...new Set([
-            ...reported,
-            ...routes,
-            ...(connect === undefined ? [] : [connect.httpBaseUrl]),
-          ]),
+          ...new Set(
+            overSsh
+              ? routes
+              : [...reported, ...routes, ...(connect === undefined ? [] : [connect.httpBaseUrl])],
+          ),
         ].filter((url) => !isLoopbackUrl(url)),
       };
     });

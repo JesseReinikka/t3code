@@ -877,6 +877,33 @@ it.effect("links over SSH to the picked machine although its forward is on this 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect(
+  "links a machine serving HTTP through its saved SSH routes, in order, without a code",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(
+          laptop,
+          undefined,
+          sshHosts({ "jesse@compute-agent": b, "jesse@compute-agent-ts": b }),
+        );
+
+        const linked = yield* a.links.link({
+          url: "ssh://jesse@compute-agent",
+          alternateUrls: ["ssh://jesse@compute-agent-ts"],
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+
+        expect(linked).toMatchObject({
+          environmentId: box.environmentId,
+          urls: ["ssh://jesse@compute-agent", "ssh://jesse@compute-agent-ts"],
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("links at its first address while an SSH alternate is offline", () =>
   Effect.scoped(
     Effect.gen(function* () {
