@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Rebuilds `custom` as an upstream release tag with every feature/* branch merged in. See FORK.md.
+// Rebuilds `combined` as an upstream release tag with every feature/* branch merged in. See FORK.md.
 import * as NodeChildProcess from "node:child_process";
 
 const UPSTREAM_URL = "https://github.com/pingdotgg/t3code";
@@ -56,9 +56,9 @@ for (const feature of features) {
   }
 }
 
-git("switch", "-C", "custom", tag);
+git("switch", "-C", "combined", tag);
 for (const feature of features) {
-  if (!tryGit("merge", "--no-ff", "--no-edit", "-m", `Merge ${feature} into custom`, feature)) {
+  if (!tryGit("merge", "--no-ff", "--no-edit", "-m", `Merge ${feature} into combined`, feature)) {
     git("merge", "--abort");
     stop(
       `${feature} conflicts with an earlier feature. Make them compatible, then run this again.`,
@@ -66,5 +66,5 @@ for (const feature of features) {
   }
 }
 
-console.log(`custom = ${tag} + ${features.join(", ")}`);
-console.log(`Push: git push --force-with-lease origin custom ${features.join(" ")}`);
+console.log(`combined = ${tag} + ${features.join(", ")}`);
+console.log(`Push: git push --force-with-lease origin combined ${features.join(" ")}`);
