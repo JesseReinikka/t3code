@@ -39,6 +39,11 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   layout command still runs only with a person's approval of its text, and for an agent only from
   a thread in Full access, both checked in
   [`TaskFolders`](../../apps/server/src/workspace/TaskFolders.ts) at every run.
+- **A renewal ends the previous session before forgetting its token.** Linking a linked environment
+  again issues a new session, possibly with less access. The old token is revoked only at the
+  link's stored addresses, never at a new address that merely answers as the environment. If that
+  fails, the new session is revoked and the link stays unchanged, since its token is the only
+  handle on the old grant.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
 - **Clients read linked threads as standard thread streams.**
