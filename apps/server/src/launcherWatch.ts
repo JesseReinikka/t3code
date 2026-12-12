@@ -1,6 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Reads the desktop's shutdown pipe, which Effect has no API for.
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeNet from "node:net";
 
 const DEFAULT_POLL_INTERVAL = Duration.seconds(2);
 // The desktop's SIGTERM grace before it escalates to SIGKILL; a lost launcher cannot escalate.
@@ -13,14 +15,17 @@ interface LauncherWatchOptions {
   readonly launcherPid?: number;
   readonly getParentPid?: () => number;
   readonly interval?: Duration.Input;
+  /** A pipe the desktop ends to stop the backend; it also ends when the desktop dies. */
+  readonly shutdownFd?: number | undefined;
 }
 
 /**
  * Any parent change signals launcher loss, including adoption by a Linux subreaper;
  * otherwise an orphan backend keeps its ownership lock and blocks replacement launches.
- * Skip init-launched backends and Windows, which retains the exited parent's id.
+ * Skip init-launched backends and Windows, which retains the exited parent's id; the
+ * desktop's shutdown pipe covers Windows.
  */
-const awaitLauncherLoss = Effect.fn("launcherWatch.awaitLauncherLoss")(function* (
+const awaitParentChange = Effect.fn("launcherWatch.awaitParentChange")(function* (
   options?: LauncherWatchOptions,
 ): Effect.fn.Return<void> {
   const platform = yield* HostProcess.Platform;
@@ -39,6 +44,21 @@ const awaitLauncherLoss = Effect.fn("launcherWatch.awaitLauncherLoss")(function*
   });
   return yield* poll;
 });
+
+const awaitShutdownPipeEnd = (fd: number) =>
+  Effect.callback<void>((resume) => {
+    const pipe = new NodeNet.Socket({ fd, readable: true, writable: false });
+    const ended = () => resume(Effect.void);
+    pipe.once("end", ended).once("close", ended).once("error", ended).resume();
+    return Effect.sync(() => pipe.destroy());
+  }).pipe(
+    Effect.andThen(Effect.logInfo("desktop ended the backend's shutdown pipe; shutting down")),
+  );
+
+const awaitLauncherLoss = (options?: LauncherWatchOptions) =>
+  options?.shutdownFd === undefined
+    ? awaitParentChange(options)
+    : Effect.raceFirst(awaitParentChange(options), awaitShutdownPipeEnd(options.shutdownFd));
 
 /**
  * Interrupts `run` when the launcher is lost, and exits the process if shutdown outlasts the

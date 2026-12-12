@@ -484,6 +484,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   );
   const onOutput = options.onOutput ?? (() => Effect.void);
   const bootstrapStream = Stream.encodeText(Stream.make(`${bootstrapJson}\n`));
+  const shutdownRequested = yield* Deferred.make<void>();
+  const shutdownFd =
+    options.bootstrapDelivery === "fd3" ? options.bootstrap.desktopShutdownFd : undefined;
   const additionalFds: Record<`fd${number}`, ChildProcess.AdditionalFdConfig> = {};
   if (options.bootstrapDelivery === "fd3") {
     additionalFds.fd3 = {
@@ -513,6 +516,12 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     if (options.bootstrap.desktopBrowserControlFd !== undefined) {
       additionalFds[`fd${options.bootstrap.desktopBrowserControlFd}`] = { type: "output" };
     }
+    if (shutdownFd !== undefined) {
+      additionalFds[`fd${shutdownFd}`] = {
+        type: "input",
+        stream: Stream.fromEffect(Deferred.await(shutdownRequested)).pipe(Stream.drain),
+      };
+    }
   }
   const command = ChildProcess.make(options.executablePath, options.args, {
     cwd: options.cwd,
@@ -539,6 +548,16 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         }),
     ),
   );
+  // Runs before the spawner's kill, which on Windows is TerminateProcess and skips the
+  // backend's finalizers, such as stopping the servers its SSH links started.
+  if (shutdownFd !== undefined) {
+    yield* Effect.addFinalizer(() =>
+      Deferred.succeed(shutdownRequested, undefined).pipe(
+        Effect.andThen(handle.exitCode.pipe(Effect.timeoutOption(DEFAULT_BACKEND_TERMINATE_GRACE))),
+        Effect.ignore,
+      ),
+    );
+  }
   // The child has a deadline for reading fd 3. Keep recovery bookkeeping off its startup path.
   const tracking = options.trackProcess
     ? yield* options.trackProcess(handle.pid).pipe(Effect.forkScoped)

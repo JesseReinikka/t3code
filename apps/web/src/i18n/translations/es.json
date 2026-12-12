@@ -23030,5 +23030,10 @@
   "b04d07a7e53f477b": "El modelo de OpenRouter que transcribe tu dictado.",
   "e7099a2abf7a2773": "tts texto a voz hablar leer en voz alta voz reproducción Grok OpenRouter ElevenLabs",
   "9cbfb8fc9be6b579": ["Siguiendo las solicitudes de incorporación ", ["references"]],
-  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno."
+  "8aa9ad39cfb09049": "El relay está limitando las actualizaciones de actividad del agente de este entorno.",
+  "05de5d1179de534b": [
+    "O introduce ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " y un host SSH para vincular por SSH con las claves SSH de este entorno. No hace falta código de emparejamiento."
+  ]
 }

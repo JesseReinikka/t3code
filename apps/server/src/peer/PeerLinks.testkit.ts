@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   type AuthMcpClientAccess,
   type ExecutionEnvironmentDescriptor,
+  PeerLinkError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -16,6 +17,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
@@ -35,6 +37,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerSshRoutes from "./PeerSshRoutes.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -91,6 +94,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     const bearers = yield* Ref.make<ReadonlyArray<string>>([]);
     const probes = yield* Ref.make(0);
     const asleep = yield* Ref.make(false);
+    const revocationsFail = yield* Ref.make(false);
     const unanswered = yield* Queue.unbounded<void>();
     const wake = yield* Deferred.make<void>();
     const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -109,6 +113,9 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
               yield* Deferred.await(wake);
               return yield* Effect.die("the peer was closed while asleep");
             }
+          }
+          if (request.url.startsWith("/oauth/mcp/revoke") && (yield* Ref.get(revocationsFail))) {
+            return HttpServerResponse.empty({ status: 503 });
           }
           const authorization = request.headers.authorization;
           if (authorization !== undefined) {
@@ -179,6 +186,8 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       probes,
       /** While set, its descriptor never answers, as a machine that is asleep. */
       asleep,
+      /** While set, it answers every token revocation with an error. */
+      revocationsFail,
       /** One entry per descriptor request it left unanswered while asleep. */
       unanswered,
       /** The sessions linking created there, which its Connections lists. */
@@ -195,6 +204,45 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
 export type ServedPeer = Effect.Success<ReturnType<typeof servePeer>>;
 
 /**
+ * SSH hosts by name, forwarded to `forwardTo(peer)` (the peer's own address by
+ * default). A name in `connections` shares the named host's connection, as
+ * `me@box:22` and `box` do; every closed forward is recorded in `closed`.
+ */
+export const sshHosts = (
+  hosts: Readonly<Record<string, ServedPeer>>,
+  options: {
+    readonly closed?: Ref.Ref<ReadonlyArray<string>>;
+    readonly forwardTo?: (peer: ServedPeer) => string;
+    readonly connections?: Readonly<Record<string, string>>;
+  } = {},
+) => {
+  const hostAt = (destination: string) => {
+    const peer = hosts[destination];
+    return peer === undefined
+      ? Effect.fail(
+          new PeerLinkError({ reason: "unreachable", message: `No SSH host ${destination}.` }),
+        )
+      : Effect.succeed(peer);
+  };
+  const forwardTo = options.forwardTo ?? ((peer: ServedPeer) => peer.url);
+  return Layer.succeed(PeerSshRoutes.PeerSshRoutes, {
+    forward: (destination) => hostAt(destination).pipe(Effect.map(forwardTo)),
+    issuePairingCode: (destination) =>
+      Effect.gen(function* () {
+        const peer = yield* hostAt(destination);
+        const pairing = yield* peer.auth.issuePairingCredential().pipe(Effect.orDie);
+        return { origin: forwardTo(peer), pairingCode: pairing.credential };
+      }),
+    connectionOf: (destination) =>
+      Effect.succeed(options.connections?.[destination] ?? destination),
+    close: (destination) =>
+      options.closed === undefined
+        ? Effect.void
+        : Ref.update(options.closed, (closed) => [...closed, destination]),
+  });
+};
+
+/**
  * The environment that links: its own database and secret store, reaching
  * peers over plain HTTP. Provide it to anything built on its links.
  */
@@ -206,9 +254,10 @@ export const layerLinkingEnvironment = <E = never>(
     E | Layer.Error<typeof Sqlite.layerMemory>
   > = Sqlite.layerMemory,
   settings = ServerSettings.layerTest({ linkedEnvironmentsEnabled: true }),
+  sshRoutes: Layer.Layer<PeerSshRoutes.PeerSshRoutes> = sshHosts({}),
 ) =>
   PeerMcpClient.layer.pipe(
-    Layer.provideMerge(PeerLinks.layer),
+    Layer.provideMerge(PeerLinks.layerWith(sshRoutes)),
     Layer.provideMerge(settings),
     Layer.provideMerge(database),
     Layer.provideMerge(secrets),

@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   ANOTHER_ADDRESS,
   type LinkableMachine,
+  linkNeedsPairingCode,
   linkRequestAnswerInput,
   linkRequestDefaultAccess,
   linkRequestDisplay,
@@ -21,6 +22,7 @@ import {
   AuthAccessWriteScope,
   type AuthMcpClientAccess,
   type EnvironmentId,
+  isSshPeerAddress,
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -239,7 +241,11 @@ function LinkRequestDialog(props: {
   const current: LinkStep = steps.includes(step) ? step : "access";
   const machineReady =
     target.kind !== "none" && (useExisting || !needsAddress || address.trim().length > 0);
-  const ready = machineReady && (useExisting || canMint || pairingCode.trim().length > 0);
+  const needsPairingCode = linkNeedsPairingCode(
+    (target.kind === "machine" && target.urls.length > 0 ? target.urls[0] : address) ?? "",
+  );
+  const ready =
+    machineReady && (useExisting || canMint || !needsPairingCode || pairingCode.trim().length > 0);
 
   const reset = () => {
     setChoice(null);
@@ -265,7 +271,8 @@ function LinkRequestDialog(props: {
         environmentId: target.environmentId,
       });
     }
-    let code = pairingCode;
+    // A code typed for an earlier address is never sent to an ssh:// one.
+    let code = needsPairingCode ? pairingCode : "";
     if (canMint && targetId !== null) {
       const minted = await mintPairingCodeOn(targetId, access);
       if (Result.isFailure(minted)) {
@@ -275,9 +282,18 @@ function LinkRequestDialog(props: {
       }
       code = minted.success;
     }
+    const typed = address.trim();
     return linkRequestAnswerInput(item, {
       type: "link",
-      target: target.kind === "machine" && target.urls.length > 0 ? target : { url: address },
+      // An ssh:// address reaches the host SSH authenticated, so it links as the picked machine.
+      target:
+        target.kind !== "machine"
+          ? { url: typed }
+          : target.urls.length > 0
+            ? target
+            : isSshPeerAddress(typed)
+              ? { ...target, urls: [typed] }
+              : { url: typed },
       access,
       pairingCode: code,
     });
@@ -403,8 +419,10 @@ function LinkRequestDialog(props: {
                 ) : null}
                 {useExisting ? null : (
                   <>
-                    {needsAddress ? <LinkAddressWarning address={address} /> : null}
-                    {canMint ? null : (
+                    {needsAddress && needsPairingCode ? (
+                      <LinkAddressWarning address={address} />
+                    ) : null}
+                    {canMint || !needsPairingCode ? null : (
                       <label className="block space-y-1.5">
                         <span className="block text-xs font-medium text-foreground">
                           <T>Pairing code</T>

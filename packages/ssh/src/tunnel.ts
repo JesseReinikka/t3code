@@ -1615,7 +1615,7 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     "-n",
     "-N",
     "-L",
-    `${input.localPort}:127.0.0.1:${input.remotePort}`,
+    `127.0.0.1:${input.localPort}:127.0.0.1:${input.remotePort}`,
     "--",
     hostSpec,
   ];
