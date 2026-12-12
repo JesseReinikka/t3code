@@ -189,12 +189,18 @@ else if (args[0] === 'serve') {
   });
   server.listen(port, '127.0.0.1', () => {
     NodeFSP.mkdirSync(NodePath.join(home, 'userdata'), {recursive: true});
-    if (!process.env.T3_FIXTURE_RUNTIME_NEVER) setTimeout(() => NodeFSP.writeFileSync(NodePath.join(home, 'userdata/server-runtime.json'), JSON.stringify({pid: process.pid, port})), Number(process.env.T3_FIXTURE_RUNTIME_DELAY || 0));
+    if (!process.env.T3_FIXTURE_RUNTIME_NEVER) setTimeout(() => NodeFSP.writeFileSync(NodePath.join(home, 'userdata/server-runtime.json'), JSON.stringify({pid: process.pid, port, origin: 'http://127.0.0.1:' + port})), Number(process.env.T3_FIXTURE_RUNTIME_DELAY || 0));
     console.log('fixture server ready');
   });
 }
 else if (args[1] === 'runtime-port') {
-  try { const runtime = JSON.parse(NodeFSP.readFileSync(args[2], 'utf8')); process.kill(runtime.pid, 0); console.log(runtime.pid + ' ' + runtime.port); }
+  // As t3's helper does: v0.1.16 adds the loopback host the record's origin names; v0.1.15 printed no host.
+  try {
+    const runtime = JSON.parse(NodeFSP.readFileSync(args[2], 'utf8'));
+    process.kill(runtime.pid, 0);
+    const host = new URL(runtime.origin).hostname === '[::1]' ? '::1' : '127.0.0.1';
+    console.log(runtime.pid + ' ' + runtime.port + (process.env.T3_FIXTURE_HELPER_FIELDS === '2' ? '' : ' ' + host));
+  }
   catch { process.exitCode = 1; }
 }
 else if (args[1] === 'keep-server') {
@@ -575,7 +581,7 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
       },
     );
 
-    it.each(["release", "source", "foreign"])(
+    it.each(["release", "source", "foreign", "0.1.15 helper"])(
       "reuses only a same-account external server and never kills the external process (%s)",
       async (mode) => {
         const options =
@@ -589,6 +595,7 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
         });
         await NodeFSP.unlink(ownerPath);
         if (mode === "foreign") env.T3_FIXTURE_FOREIGN_PID = String(JSON.parse(owner).pid);
+        if (mode === "0.1.15 helper") env.T3_FIXTURE_HELPER_FIELDS = "2";
         try {
           const result = await runOperation("launch", options);
           expect(result.code, result.stderr).toBe(0);
@@ -602,6 +609,28 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
         }
       },
     );
+
+    it("does not adopt an external server whose record names ::1", async () => {
+      const launched = await runOperation("launch");
+      expect(launched.code, launched.stderr).toBe(0);
+      const ownerPath = NodePath.join(state, "owner.json");
+      const owner = await NodeFSP.readFile(ownerPath, "utf8");
+      const recordPath = NodePath.join(root, ".t3/userdata/server-runtime.json");
+      const record = JSON.parse(await NodeFSP.readFile(recordPath, "utf8"));
+      await NodeFSP.writeFile(
+        recordPath,
+        JSON.stringify({ ...record, origin: `http://[::1]:${record.port}` }),
+      );
+      await NodeFSP.unlink(ownerPath);
+      try {
+        const result = await runOperation("launch");
+        expect(result.code, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({ serverKind: "managed" });
+        expect(JSON.parse(result.stdout).remotePort).not.toBe(record.port);
+      } finally {
+        await NodeFSP.writeFile(ownerPath, owner);
+      }
+    });
 
     it("preserves a live managed server when HTTP readiness fails and reuses it on retry", async () => {
       const launched = await runOperation("launch");
