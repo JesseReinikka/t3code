@@ -49,4 +49,4 @@ It rebases every feature onto `vX.Y.Z`, then rebuilds `combined`. On a conflict 
 
 ## Release
 
-A release is a `combined` commit. The Windows PC's Releases thread builds the patch from `git diff <tag> combined`, tests it on Windows 10 and 11, and publishes `vX.Y.Z-custom.N`, whose installer applies every feature. Hand it the tag, the `combined` commit and each feature's checks. Tags before this flow are `vX.Y.Z-windows-ssh.N`.
+A release is a `combined` commit. The Windows PC's Releases thread builds the patch from `git diff <tag> combined`, tests it on Windows 10 and 11, and publishes `vX.Y.Z-combined.N` with `T3Code-X.Y.Z-Combined-Windows-x64.zip`, whose installer applies every feature. Hand it the tag, the `combined` commit and each feature's checks. Tags before this flow are `vX.Y.Z-windows-ssh.N`.
