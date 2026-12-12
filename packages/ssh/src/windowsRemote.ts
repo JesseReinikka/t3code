@@ -46,6 +46,14 @@ function Invoke-Native([string] $FilePath, [string[]] $Arguments) {
 function Invoke-Runner($Runner, [string[]] $Arguments) {
   Invoke-Native $Runner.executable (@($Runner.arguments) + $Arguments)
 }
+
+# t3 0.1.16 prints "<pid> <port> <loopback host>", 0.1.15 "<pid> <port>". This launcher probes
+# and forwards 127.0.0.1 only, so a server on ::1 is no runtime it can use.
+function Read-RuntimeRecord($Runner, [string] $RuntimeFile) {
+  $record = Invoke-Runner $Runner @('__ssh-helper', 'runtime-port', $RuntimeFile)
+  if ($LASTEXITCODE -ne 0 -or "$record" -notmatch '^(\d+) (\d+)( 127\.0\.0\.1)?$') { return $null }
+  return @{ pid = [int] $Matches[1]; port = [int] $Matches[2] }
+}
 `;
 
 const PROCESS_OWNERSHIP = String.raw`
@@ -304,13 +312,9 @@ function Test-Ready([int] $Port, [int] $Timeout) {
 
 function Find-ReadyRuntime {
   $runtimeFile = Join-Path $T3Home 'userdata/server-runtime.json'
-  $runtime = Invoke-Runner $Runner @('__ssh-helper', 'runtime-port', $runtimeFile)
-  if ($LASTEXITCODE -eq 0 -and $runtime -match '^(\d+) (\d+)$') {
-    $pidValue = [int] $Matches[1]
-    $portValue = [int] $Matches[2]
-    if ((Test-CurrentUserProcess $pidValue) -and (Test-Ready $portValue $Config.reuseReadyTimeoutMs)) {
-      return @{ pid = $pidValue; port = $portValue }
-    }
+  $runtime = Read-RuntimeRecord $Runner $runtimeFile
+  if ($runtime -and (Test-CurrentUserProcess $runtime.pid) -and (Test-Ready $runtime.port $Config.reuseReadyTimeoutMs)) {
+    return $runtime
   }
   return $null
 }
@@ -407,8 +411,8 @@ try {
     # serialized until they can discover this exact server through its home.
     $runtimeFile = Join-Path $config.home 'userdata/server-runtime.json'
     while ($true) {
-      $runtime = Invoke-Runner $config.runner @('__ssh-helper', 'runtime-port', $runtimeFile)
-      if ($LASTEXITCODE -eq 0 -and $runtime -eq ("$($server.Id) $($config.port)")) { break }
+      $runtime = Read-RuntimeRecord $config.runner $runtimeFile
+      if ($runtime -and $runtime.pid -eq $server.Id -and $runtime.port -eq $config.port) { break }
       if ($server.HasExited) { throw 'Remote T3 server exited before publishing its runtime record.' }
       if ([DateTime]::UtcNow -ge $runtimeDeadline) { throw 'Remote T3 server did not publish its runtime record.' }
       Start-Sleep -Milliseconds 100
