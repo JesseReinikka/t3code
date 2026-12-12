@@ -3,6 +3,7 @@ import {
   linkableMachines,
   linkedEnvironmentNames,
   offersLinkedEnvironments,
+  sharesClientSshConfig,
 } from "@t3tools/client-runtime/link-request";
 import { linkBackOffer, type LinkBackOffer } from "@t3tools/client-runtime/link-batch";
 import {
@@ -20,6 +21,7 @@ import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useEnvironmentIdentities, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
 import { relayEnvironmentDiscovery } from "./relay";
+import { localEnvironmentIdAtom } from "./primaryEnvironment";
 import { useEnvironmentQuery } from "./query";
 import { useEnvironmentsWithScope } from "./session";
 import { useAtomCommand } from "./use-atom-command";
@@ -90,6 +92,7 @@ export function usePeerLinkHosts() {
  */
 export function useLinkableMachines(environmentId: EnvironmentId, enabled: boolean) {
   const { environments } = useEnvironments();
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
   const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const refreshDiscovery = useAtomCommand(relayEnvironmentDiscovery.refresh, {
     reportFailure: false,
@@ -110,6 +113,12 @@ export function useLinkableMachines(environmentId: EnvironmentId, enabled: boole
     threadEnvironmentId: environmentId,
     links: links.data?.links ?? [],
     connect: discovery.environments,
+    sharesSshConfig: sharesClientSshConfig({
+      local: environmentId === localEnvironmentId,
+      sourceOs: environments.find((environment) => environment.environmentId === environmentId)
+        ?.serverConfig?.environment.platform.os,
+      clientPlatform: window.desktopBridge?.getClientPlatform(),
+    }),
   });
 }
 

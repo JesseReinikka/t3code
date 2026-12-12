@@ -1,10 +1,20 @@
-import { EnvironmentId, type ServerConfig, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  type DesktopSshEnvironmentTarget,
+  EnvironmentId,
+  type ServerConfig,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
-import { BearerConnectionProfile } from "./connection/catalog.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
+import { BearerConnectionProfile, SshConnectionProfile } from "./connection/catalog.ts";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+} from "./connection/model.ts";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
 import {
@@ -15,6 +25,7 @@ import {
   linkRequestFailureMessage,
   linkRequestTarget,
   linkRequestTargetName,
+  sharesClientSshConfig,
   staleLinkChoices,
 } from "./linkRequest.ts";
 
@@ -52,13 +63,31 @@ describe("linkRequestAnswerInput", () => {
       }),
     ).toMatchObject({ answer: { urls: ["https://box.ts.net"] } });
   });
+
+  it("needs a pairing code for every address except an ssh:// one", () => {
+    const answerAt = (url: string) =>
+      linkRequestAnswerInput(item, {
+        type: "link",
+        target: { url },
+        access: "auto",
+        pairingCode: " ",
+      });
+
+    expect(answerAt("https://box.ts.net")).toBeNull();
+    expect(answerAt("ssh://box")).toEqual({
+      threadId: item.threadId,
+      turnItemId: item.id,
+      answer: { type: "link", urls: ["ssh://box"], access: "auto" },
+    });
+  });
 });
 
 const presentation = (
   id: string,
   label: string,
   options: {
-    readonly saved?: ReadonlyArray<string>;
+    /** Saved routes in order: an HTTP base URL, or the SSH host a desktop route reaches. */
+    readonly saved?: ReadonlyArray<string | DesktopSshEnvironmentTarget>;
     readonly reported?: ReadonlyArray<string>;
     readonly connected?: boolean;
   } = {},
@@ -66,6 +95,14 @@ const presentation = (
   const environmentId = EnvironmentId.make(id);
   const [first, ...rest] = (options.saved ?? []).map((httpBaseUrl, index) => {
     const connectionId = `${id}-${index}`;
+    if (typeof httpBaseUrl !== "string") {
+      return {
+        target: new SshConnectionTarget({ environmentId, label, connectionId }),
+        profile: Option.some(
+          new SshConnectionProfile({ connectionId, environmentId, label, target: httpBaseUrl }),
+        ),
+      };
+    }
     return {
       target: new BearerConnectionTarget({ environmentId, label, connectionId }),
       profile: Option.some(
@@ -257,6 +294,51 @@ describe("linkableMachines", () => {
         connect: new Map([["environment-local", published]]),
       })[0]?.urls,
     ).toEqual([]);
+  });
+
+  describe("a machine saved with SSH routes", () => {
+    const sshRoute = (alias: string): DesktopSshEnvironmentTarget => ({
+      alias,
+      hostname: "192.168.1.20",
+      username: "jesse",
+      port: null,
+    });
+    const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
+    const compute = presentation("environment-compute", "Compute", {
+      saved: [sshRoute("compute-agent"), sshRoute("compute-agent-ts")],
+      reported: ["http://192.168.1.20:3773"],
+    });
+    const urlsFrom = (sharesSshConfig: boolean) =>
+      linkableMachines({
+        environments: [here, compute],
+        threadEnvironmentId: here.environmentId,
+        links: [],
+        connect: new Map([[compute.environmentId, discovered(compute.environmentId, "Compute")]]),
+        sharesSshConfig,
+      })[0]?.urls;
+
+    it("is reached through its saved SSH routes in order, not the HTTP it offers, from where they resolve", () => {
+      expect(urlsFrom(true)).toEqual(["ssh://jesse@compute-agent", "ssh://jesse@compute-agent-ts"]);
+    });
+
+    it("is reached at the HTTP it offers from an environment its SSH aliases name nothing on", () => {
+      expect(urlsFrom(false)).toEqual([
+        "http://192.168.1.20:3773",
+        "https://environment-compute.t3.example",
+      ]);
+    });
+  });
+});
+
+describe("sharesClientSshConfig", () => {
+  it.each([
+    ["the Windows desktop's own Windows backend", true, "windows", "win32", true],
+    ["a WSL backend of the Windows desktop", true, "linux", "win32", false],
+    ["another machine on the desktop's OS", false, "windows", "win32", false],
+    ["a browser, which has no SSH configuration", true, "linux", undefined, false],
+    ["a backend whose OS is not known yet", true, undefined, "linux", false],
+  ] as const)("%s", (_, local, sourceOs, clientPlatform, expected) => {
+    expect(sharesClientSshConfig({ local, sourceOs, clientPlatform })).toBe(expected);
   });
 });
 

@@ -517,8 +517,8 @@ describe("ssh tunnel scripts", () => {
         assert.equal(outcome, replaced ? "replaced the forward" : result.success.httpBaseUrl);
         if (serverGone) {
           assert.deepEqual(forwardPorts, [
-            "41773:127.0.0.1:3773",
-            `${portTaken ? 41774 : 41773}:127.0.0.1:3773`,
+            "127.0.0.1:41773:127.0.0.1:3773",
+            `127.0.0.1:${portTaken ? 41774 : 41773}:127.0.0.1:3773`,
           ]);
           yield* TestClock.adjust(Duration.seconds(60));
           const restored = yield* Fiber.join(reconnect);

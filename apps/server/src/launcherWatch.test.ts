@@ -1,7 +1,13 @@
+// oxlint-disable effecttsgo/node-builtin-import -- A FIFO stands in for the desktop's shutdown pipe.
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -32,4 +38,35 @@ it.effect("exits when shutdown after launcher loss outlasts the grace period", (
     yield* Deferred.succeed(cleanupDone, undefined);
     yield* Fiber.await(fiber);
   }),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "stops the run, finalizers included, once the desktop ends its shutdown pipe on Windows",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const fifo = `${yield* fs.makeTempDirectoryScoped()}/shutdown`;
+      NodeChildProcess.execFileSync("mkfifo", [fifo]);
+      const shutdownFd = NodeFS.openSync(
+        fifo,
+        NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK,
+      );
+      const desktopEnd = NodeFS.openSync(fifo, NodeFS.constants.O_WRONLY);
+      const finalized = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(
+        stopOnLauncherLoss(
+          Effect.never.pipe(Effect.ensuring(Deferred.succeed(finalized, undefined))),
+          {
+            launcherPid,
+            shutdownFd,
+            exit: () => undefined,
+          },
+        ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+      );
+
+      NodeFS.closeSync(desktopEnd);
+
+      yield* Deferred.await(finalized).pipe(Effect.timeout("5 seconds"));
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(fiber)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
