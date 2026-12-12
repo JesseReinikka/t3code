@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- plain node runs it from the repo root, where effect does not resolve
 // Rebuilds `combined` as an upstream release tag with every feature/* branch merged in. See FORK.md.
 import * as NodeChildProcess from "node:child_process";
 
