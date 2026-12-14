@@ -12,10 +12,12 @@ import { awaitServiceLauncherStop } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerOwnership from "../serverOwnership.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
   type CliServerFlags,
   normalizeServerCwdArgument,
+  replaceableFlag,
   resolveServerConfig,
   sharedServerCommandFlags,
 } from "./config.ts";
@@ -55,10 +57,13 @@ const runServerCommand = Effect.fnUntraced(function* (
         "Project paths cannot end in whitespace. Rename the folder or start T3 Code from another directory.",
     });
   }
+  const server = runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config));
   const run = Effect.raceFirst(
     DatabaseMaintenance.withReclaimOnExit(
       config,
-      runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+      config.replaceable === true
+        ? ServerOwnership.stopWhenHandoverClaimed(server, config.serverRuntimeStatePath)
+        : server,
     ),
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   );
@@ -99,7 +104,8 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 );
 
 // Serve never bootstraps a project, so it does not offer the flag that asks for one.
-const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
+const { autoBootstrapProjectFromCwd: _, ...sharedServeFlags } = sharedServerCommandFlags;
+const serveCommandFlags = { ...sharedServeFlags, replaceable: replaceableFlag };
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
   Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
