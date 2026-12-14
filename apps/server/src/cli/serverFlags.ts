@@ -73,6 +73,12 @@ const lanFlag = Flag.Boolean("lan").pipe(
   ),
   Flag.optional,
 );
+export const replaceableFlag = Flag.Boolean("replaceable").pipe(
+  Flag.withDescription(
+    "Hand this T3 home over when the desktop app or `t3 serve` starts for it. SSH launches start their servers this way.",
+  ),
+  Flag.optional,
+);
 
 export const sharedServerCommandFlags = {
   mode: modeFlag,
