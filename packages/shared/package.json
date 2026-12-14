@@ -152,6 +152,10 @@
       "types": "./src/semver.ts",
       "import": "./src/semver.ts"
     },
+    "./serverHandover": {
+      "types": "./src/serverHandover.ts",
+      "import": "./src/serverHandover.ts"
+    },
     "./Net": {
       "types": "./src/Net.ts",
       "import": "./src/Net.ts"

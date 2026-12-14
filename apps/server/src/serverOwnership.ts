@@ -5,13 +5,23 @@ import * as NodeSqlite from "node:sqlite";
 
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import {
+  SERVER_HANDOVER_FILE,
+  ServerHandoverOffer,
+  canClaimHandover,
+  serverHandoverClaimFile,
+} from "@t3tools/shared/serverHandover";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+
+import packageJson from "../package.json" with { type: "json" };
 
 import {
   BOOT_SERVICE_LAUNCHD_LABEL,
@@ -255,14 +265,11 @@ const openOwnershipLock = (stateDir: string) =>
         : new ServerOwnershipError({ stateDir, cause }),
   });
 
-/** Whether a running server holds the ownership lock. Read-only, so it never creates the lock file. */
-export const isServerOwnershipHeld = (statePath: string): boolean => {
+/** Read-only, so it never creates the lock file. */
+const isLockHeld = (lockPath: string): boolean => {
   let db: NodeSqlite.DatabaseSync | undefined;
   try {
-    db = new NodeSqlite.DatabaseSync(ownershipLockPath(NodePath.dirname(statePath)), {
-      readOnly: true,
-      timeout: 0,
-    });
+    db = new NodeSqlite.DatabaseSync(lockPath, { readOnly: true, timeout: 0 });
     db.prepare("SELECT 1 FROM sqlite_schema").get();
     return false;
   } catch (cause) {
@@ -271,6 +278,119 @@ export const isServerOwnershipHeld = (statePath: string): boolean => {
     db?.close();
   }
 };
+
+/** Whether a running server holds the ownership lock. */
+export const isServerOwnershipHeld = (statePath: string): boolean =>
+  isLockHeld(ownershipLockPath(NodePath.dirname(statePath)));
+
+const handoverOfferPath = (stateDir: string) => NodePath.join(stateDir, SERVER_HANDOVER_FILE);
+const handoverClaimPath = (stateDir: string, ownerId: string) =>
+  NodePath.join(stateDir, serverHandoverClaimFile(ownerId));
+const decodeHandoverOffer = Schema.decodeUnknownOption(Schema.fromJsonString(ServerHandoverOffer));
+
+/** A killed owner leaves its offer behind, so only a live owner's offer counts. */
+const readLiveHandoverOffer = Effect.fn("readLiveHandoverOffer")(function* (stateDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const raw = yield* fs.readFileString(handoverOfferPath(stateDir)).pipe(Effect.option);
+  return Option.flatMap(raw, decodeHandoverOffer).pipe(
+    Option.filter((offer) => isProcessAlive(offer.pid)),
+  );
+});
+
+/** Offers the home for handover until the scope closes, which happens before the lock is released. */
+const offerHandover = (stateDir: string, offer: ServerHandoverOffer) =>
+  Effect.acquireRelease(
+    writeFileStringAtomically({
+      filePath: handoverOfferPath(stateDir),
+      contents: `${JSON.stringify(offer)}\n`,
+    }).pipe(Effect.mapError((cause) => new ServerOwnershipError({ stateDir, cause }))),
+    () =>
+      FileSystem.FileSystem.use((fs) =>
+        fs.remove(handoverOfferPath(stateDir), { force: true }),
+      ).pipe(Effect.ignore({ log: true })),
+  );
+
+/** Addressed to one owner, so a newer server that took the lock meanwhile never sees it. */
+const holdHandoverClaim = (stateDir: string, ownerId: string) => {
+  const claimPath = handoverClaimPath(stateDir, ownerId);
+  return Effect.acquireRelease(
+    Effect.try({
+      try: () => {
+        const db = new NodeSqlite.DatabaseSync(claimPath);
+        try {
+          // The owner probes this lock for a moment; wait out that probe.
+          db.exec("PRAGMA busy_timeout = 1000; BEGIN EXCLUSIVE;");
+          return db;
+        } catch (cause) {
+          db.close();
+          throw cause;
+        }
+      },
+      // Another server start is already claiming this owner's home.
+      catch: (cause) =>
+        isSqliteBusy(cause)
+          ? new ServerAlreadyRunningError({ stateDir })
+          : new ServerOwnershipError({ stateDir, cause }),
+    }),
+    (db) =>
+      Effect.sync(() => {
+        db.close();
+        NodeFS.rmSync(claimPath, { force: true });
+      }),
+  );
+};
+
+const awaitHandoverClaim = (stateDir: string) =>
+  readLiveHandoverOffer(stateDir).pipe(
+    Effect.map(
+      Option.exists(
+        (offer) =>
+          offer.pid === process.pid && isLockHeld(handoverClaimPath(stateDir, offer.ownerId)),
+      ),
+    ),
+    Effect.repeat({ schedule: Schedule.spaced("1 second"), until: (claimed) => claimed }),
+  );
+
+/** Interrupts a replaceable server's `run`, which shuts it down, once a server start claims its home. */
+export const stopWhenHandoverClaimed = <A, E, R>(run: Effect.Effect<A, E, R>, statePath: string) =>
+  Effect.raceFirst(
+    run,
+    awaitHandoverClaim(NodePath.dirname(statePath)).pipe(
+      Effect.andThen(Effect.logInfo("Handing this T3 home over to the server that claimed it")),
+      Effect.andThen(Effect.interrupt),
+    ),
+  );
+
+// The owner shuts down normally, which includes closing its database.
+const HANDOVER_TIMEOUT = Duration.seconds(30);
+
+/** Claims the home from an owner that offers it, then takes the ownership lock once that owner has exited. */
+const takeOverFromOfferingOwner = Effect.fn("takeOverFromOfferingOwner")(function* (
+  stateDir: string,
+  refusal: ServerAlreadyRunningError,
+) {
+  const offer = yield* readLiveHandoverOffer(stateDir);
+  if (Option.isNone(offer) || !canClaimHandover(offer.value, packageJson.version)) {
+    return yield* refusal;
+  }
+
+  yield* Effect.logInfo("Taking this T3 home over from the replaceable server that owns it", {
+    pid: offer.value.pid,
+  });
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* holdHandoverClaim(stateDir, offer.value.ownerId);
+      return yield* openOwnershipLock(stateDir).pipe(
+        Effect.retry({
+          while: (error) => error._tag === "ServerAlreadyRunningError",
+          schedule: Schedule.spaced("250 millis").pipe(
+            Schedule.upTo({ duration: HANDOVER_TIMEOUT }),
+          ),
+        }),
+      );
+    }),
+  );
+});
 
 /** Hold only the ownership lock until the scope closes, without claiming the runtime state. */
 export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(function* (
@@ -284,6 +404,9 @@ export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(func
 /** Hold an exclusive lock on the state directory until the scope closes. */
 export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(function* (
   statePath: string,
+  // "offer": a replaceable server, which hands the home over when claimed. "claim": a server start,
+  // which takes the home from an offering owner. Neither: a CLI change, which must not stop a server.
+  options?: { readonly handover?: "offer" | "claim" },
 ) {
   const stateDir = NodePath.dirname(statePath);
   const random = yield* SecureRandom.SecureRandom;
@@ -294,7 +417,15 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   // A slow service-manager probe under the lock can make the launcher's own trial exit 78.
   const service = yield* bootServiceForStateDir(stateDir);
   yield* checkBootService(service);
-  const lock = yield* Effect.acquireRelease(openOwnershipLock(stateDir), ({ db }) =>
+  const openLock = openOwnershipLock(stateDir).pipe(
+    Effect.catchTags({
+      ServerAlreadyRunningError: (refusal) =>
+        options?.handover === "claim"
+          ? takeOverFromOfferingOwner(stateDir, refusal)
+          : Effect.fail(refusal),
+    }),
+  );
+  const lock = yield* Effect.acquireRelease(openLock, ({ db }) =>
     readPersistedServerRuntimeState(statePath).pipe(
       Effect.flatMap((state) =>
         Option.isSome(state) && state.value.ownerId === ownerId
@@ -318,6 +449,13 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
   }
   // Recheck under the lock. A launcher can mark an update pending while we wait for its child.
   yield* checkBootService(service);
+  if (options?.handover === "offer") {
+    yield* offerHandover(stateDir, {
+      pid: process.pid,
+      ownerId,
+      serverVersion: packageJson.version,
+    });
+  }
 
   yield* Effect.gen(function* () {
     let lost = lock.replacedDuringAcquire;
