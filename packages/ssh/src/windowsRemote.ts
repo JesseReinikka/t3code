@@ -364,6 +364,8 @@ ${PROCESS_OWNERSHIP}
 $config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@@LAUNCH_CONFIG@@')) | ConvertFrom-Json
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $env:T3CODE_NO_BROWSER = '1'
+# The runner may predate --replaceable, which it would reject; it ignores an unknown variable.
+$env:T3CODE_REPLACEABLE = '1'
 $ownerFile = Join-Path $config.state 'owner.json'
 $StopFile = Join-Path $config.state 'stop-pending.json'
 $errorFile = Join-Path $config.state 'launch-error'
