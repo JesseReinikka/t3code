@@ -2,7 +2,10 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -227,6 +230,36 @@ describe("server ownership", () => {
         state: { ...state, pid: 0 },
       });
       yield* Effect.scoped(ServerOwnership.acquireServerOwnership(statePath));
+    }).pipe(Effect.provide(layerOwnership)),
+  );
+
+  // Live: the two servers hand over through real file locks that each side polls.
+  it.live("takes the home over from a replaceable owner, which shuts down", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-owner-replaceable-" });
+      const statePath = path.join(root, "server-runtime.json");
+      const owned = yield* Deferred.make<void>();
+      const owner = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* ServerOwnership.acquireServerOwnership(statePath, { handover: "offer" });
+          yield* Deferred.succeed(owned, undefined);
+          return yield* ServerOwnership.stopWhenHandoverClaimed(Effect.never, statePath);
+        }),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(owned);
+      const withoutTakeover = yield* Effect.scoped(
+        ServerOwnership.acquireServerOwnership(statePath),
+      ).pipe(Effect.flip);
+
+      const takeover = yield* Effect.scoped(
+        ServerOwnership.acquireServerOwnership(statePath, { handover: "claim" }),
+      ).pipe(Effect.forkChild);
+
+      assert.equal(withoutTakeover._tag, "ServerAlreadyRunningError");
+      assert.isTrue(Exit.isSuccess(yield* Fiber.await(takeover)));
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(owner)));
     }).pipe(Effect.provide(layerOwnership)),
   );
 

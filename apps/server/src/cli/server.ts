@@ -11,10 +11,12 @@ import * as ServerConfig from "../config.ts";
 import { stopOnLauncherLoss } from "../launcherWatch.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerOwnership from "../serverOwnership.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
   type CliServerFlags,
   normalizeServerCwdArgument,
+  replaceableFlag,
   resolveServerConfig,
   sharedServerCommandFlags,
 } from "./config.ts";
@@ -35,8 +37,11 @@ const runServerCommand = Effect.fnUntraced(function* (
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
   const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
+  const server = runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config));
   const run = Effect.raceFirst(
-    runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
+    config.replaceable === true
+      ? ServerOwnership.stopWhenHandoverClaimed(server, config.serverRuntimeStatePath)
+      : server,
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   ).pipe(
     // Settings' Reclaim stops the server; repair once the database is closed, before the restart.
@@ -78,7 +83,8 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 );
 
 // Serve never bootstraps a project, so it does not offer the flag that asks for one.
-const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
+const { autoBootstrapProjectFromCwd: _, ...sharedServeFlags } = sharedServerCommandFlags;
+const serveCommandFlags = { ...sharedServeFlags, replaceable: replaceableFlag };
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
   Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
