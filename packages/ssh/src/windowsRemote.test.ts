@@ -114,6 +114,9 @@ describe.skipIf(!available || HostProcess.Platform.defaultValue() !== "linux")(
         script =
           script.slice(0, headerEnd) + "$Config.readyTimeoutMs = 1000\n" + script.slice(headerEnd);
       }
+      if (env.T3_FIXTURE_PID_WAIT_SECONDS) {
+        script = script.replace("AddSeconds(20)", `AddSeconds(${env.T3_FIXTURE_PID_WAIT_SECONDS})`);
+      }
       if (env.T3_FIXTURE_READY_MS) {
         const headerEnd = script.indexOf("\n") + 1;
         script =
@@ -326,7 +329,7 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
     return @{ ReturnValue = 0; Sid = $sid }
   }
   $launcher = Join-Path $StateDir 'run-server.ps1'
-  $content = $processStartTimeFixture + [Environment]::NewLine + '$env:T3_FIXTURE_LAUNCHER = ''1''' + [Environment]::NewLine + [IO.File]::ReadAllText($launcher).Replace(' -WindowStyle Hidden', '')
+  $content = $processStartTimeFixture + [Environment]::NewLine + '$env:T3_FIXTURE_LAUNCHER = ''1''' + [Environment]::NewLine + [IO.File]::ReadAllText($launcher).Replace(' -WindowStyle Hidden', '').Replace('$registered = $true', '$registered = $true; Start-Sleep -Milliseconds ' + [int] $env:T3_FIXTURE_LAUNCHER_DELAY_MS)
   if ($env:T3_FIXTURE_OWNER_FAILURE) {
     New-Item -ItemType Directory -Path (Join-Path $StateDir 'owner.json.next'), (Join-Path $StateDir 'launch-error') | Out-Null
   }
@@ -728,6 +731,24 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
 
       delete env.T3_FIXTURE_READY_MS;
       delete env.T3_FIXTURE_BOOTSTRAP_LATE_MS;
+      const retried = await runOperation("launch");
+      expect(retried.code, retried.stderr).toBe(0);
+      expect(
+        JSON.parse(await NodeFSP.readFile(NodePath.join(state, "owner.json"), "utf8")).pid,
+      ).toBe(pid);
+    });
+
+    it("keeps a server its launcher recorded after the PID wait ended", async () => {
+      env.T3_FIXTURE_PID_WAIT_SECONDS = "1";
+      env.T3_FIXTURE_LAUNCHER_DELAY_MS = "3000";
+      const late = await runOperation("launch");
+      expect(late.code).toBe(1);
+      expect(late.stderr).toContain("the server was left running");
+      const pid = Number(await NodeFSP.readFile(NodePath.join(root, "started-server"), "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      delete env.T3_FIXTURE_PID_WAIT_SECONDS;
+      delete env.T3_FIXTURE_LAUNCHER_DELAY_MS;
       const retried = await runOperation("launch");
       expect(retried.code, retried.stderr).toBe(0);
       expect(
