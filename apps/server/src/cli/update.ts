@@ -109,8 +109,10 @@ const buildAuthenticatedUpdateCommand = (input: {
   return parts.join(" ");
 };
 
+/** The newest release on `channel` that a build of `currentVersion` updates to. */
 export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(function* (
   channel: CliReleaseChannel,
+  currentVersion: string,
   explicitGithubToken?: string | undefined,
   retryCommand?: string | undefined,
 ) {
@@ -121,7 +123,10 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   // background checks, then restart at page one at full size to avoid skipping releases.
   const recentCount = channel === "nightly" ? 5 : 20;
   for (let page = channel === "preview" ? 1 : 0; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const url = page === 0 ? cliReleaseIndexPageUrl(1, recentCount) : cliReleaseIndexPageUrl(page);
+    const url =
+      page === 0
+        ? cliReleaseIndexPageUrl(1, recentCount, currentVersion)
+        : cliReleaseIndexPageUrl(page, undefined, currentVersion);
     const request = HttpClientRequest.get(url).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
     );
@@ -504,7 +509,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     input.requestedVersion !== undefined
       ? Effect.succeed(input.requestedVersion)
       : mirror === undefined
-        ? resolveNewestVersion(channel, githubToken, retryCommand)
+        ? resolveNewestVersion(channel, currentVersion, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);

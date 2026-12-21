@@ -4,6 +4,7 @@ import {
   cliArchiveTarCommand,
   cliReleaseAssetUrl,
   cliReleaseBaseUrl,
+  cliReleaseIndexPageUrl,
   isForkReleaseOf,
   newestCliReleaseVersion,
   parseChecksums,
@@ -43,6 +44,16 @@ describe("cliRelease", () => {
     ["0.1.16-combined.2", "https://mirror.example/t3", "https://mirror.example/t3"],
   ])("downloads release %s with base URL %s from %s", (version, baseUrl, expected) => {
     expect(cliReleaseBaseUrl(version, baseUrl)).toBe(expected);
+  });
+
+  it.each([
+    ["0.1.17", "pingdotgg/t3code"],
+    ["0.1.17-nightly.20261220.3", "pingdotgg/t3code"],
+    ["0.1.17-combined.1", "JesseReinikka/t3code"],
+  ])("a build of %s lists the releases of %s", (version, repository) => {
+    expect(cliReleaseIndexPageUrl(2, 100, version)).toBe(
+      `https://api.github.com/repos/${repository}/releases?per_page=100&page=2`,
+    );
   });
 
   it("keeps a signed mirror's token intact", () => {
