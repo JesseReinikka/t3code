@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import serverPackageJson from "../../../server/package.json" with { type: "json" };
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
@@ -119,6 +120,9 @@ const isSshLaunchedServe = (pid: number) =>
     }),
   );
 
+// The backend, not the app, runs against the database. A fork's patch keeps the upstream app's version.
+const BACKEND_VERSION = serverPackageJson.version;
+
 /**
  * A server that a T3 Code app on another machine launched over SSH, recorded as `managed`
  * under `<home>/ssh-launch/<key>/`. A newer one may have migrated the database past this app.
@@ -128,11 +132,11 @@ const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(fu
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { baseDir, appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
+  const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
   if (
     owner.serviceManaged === true ||
     owner.serverVersion === undefined ||
-    compareSemverVersions(owner.serverVersion, appVersion) > 0
+    compareSemverVersions(owner.serverVersion, BACKEND_VERSION) > 0
   ) {
     return false;
   }
@@ -217,13 +221,13 @@ const decodeHandoverOffer = Schema.decodeUnknownOption(Schema.fromJsonString(Ser
 const backendCanClaimHome = Effect.fn("DesktopHomeOwner.backendCanClaimHome")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { stateDir, appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
+  const { stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
   const raw = yield* fs
     .readFileString(path.join(stateDir, SERVER_HANDOVER_FILE))
     .pipe(Effect.option);
   return Option.exists(
     Option.flatMap(raw, decodeHandoverOffer),
-    (offer) => isProcessAlive(offer.pid) && canClaimHandover(offer, appVersion),
+    (offer) => isProcessAlive(offer.pid) && canClaimHandover(offer, BACKEND_VERSION),
   );
 });
 

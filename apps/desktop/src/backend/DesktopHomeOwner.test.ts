@@ -117,7 +117,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
         yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
         yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
         yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
-        yield* writeRuntime("0.0.1");
+        yield* writeRuntime("99.0.0");
         assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
         assert.isNull(owner.exitCode ?? owner.signalCode);
 
