@@ -1,4 +1,4 @@
-import { cliReleaseDownloadBaseUrl } from "@t3tools/shared/cliRelease";
+import { cliReleaseBaseUrl } from "@t3tools/shared/cliRelease";
 import { satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
 
@@ -43,10 +43,7 @@ export function resolveRemoteRunner(input?: RemoteT3RunnerOptions) {
   if (archiveVersion !== "" && !EXACT_ARCHIVE_VERSION.test(archiveVersion)) {
     throw new SshInvalidArchiveVersionError({ archiveVersion });
   }
-  const releaseBaseUrl = cliReleaseDownloadBaseUrl("", input?.releaseBaseUrl ?? undefined).replace(
-    /\/v$/u,
-    "",
-  );
+  const releaseBaseUrl = cliReleaseBaseUrl(archiveVersion, input?.releaseBaseUrl ?? undefined);
   return { nodeScriptPath, archiveVersion, releaseBaseUrl };
 }
 

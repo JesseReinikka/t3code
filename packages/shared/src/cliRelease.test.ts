@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliArchiveTarCommand,
+  cliReleaseBaseUrl,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
   it("parses sha256sum output including binary-mode markers", () => {
@@ -23,6 +28,19 @@ describe("cliRelease", () => {
       "D:\\Win\\System32\\tar.exe",
     );
     expect(cliArchiveTarCommand("win32", {})).toBe("C:\\Windows\\System32\\tar.exe");
+  });
+
+  it.each([
+    ["0.1.16", undefined, "https://github.com/pingdotgg/t3code/releases/download"],
+    [
+      "0.1.17-nightly.20261220.3",
+      undefined,
+      "https://github.com/pingdotgg/t3code/releases/download",
+    ],
+    ["0.1.16-combined.2", undefined, "https://github.com/JesseReinikka/t3code/releases/download"],
+    ["0.1.16-combined.2", "https://mirror.example/t3/", "https://mirror.example/t3"],
+  ])("downloads release %s with base URL %s from %s", (version, baseUrl, expected) => {
+    expect(cliReleaseBaseUrl(version, baseUrl)).toBe(expected);
   });
 
   it("picks the newest non-draft release on the requested channel", () => {
