@@ -316,7 +316,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
       if (yield* Ref.get(installing)) return;
       const targetVersion = yield* mirror === undefined
-        ? resolveNewestVersion(channel)
+        ? resolveNewestVersion(channel, packageJson.version)
         : resolveMirrorVersion(mirror, channel);
       if (
         !isExactServiceVersion(targetVersion) ||

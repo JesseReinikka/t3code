@@ -57,6 +57,16 @@ Each minute and on clean shutdown, the server appends one aggregate to `debug/hi
 - `outputs` counts command and tool rows with output present on detail requests, completed command subscriptions and exports. Completed command subscriptions include guest reads and count the text returned. Results can be clipped. Keep exports separate. Agent rows count after response limits, task result lookups count internal reads, and handoffs count selected rows before delivery.
 - Check `droppedRows`, `lostIntervals`, missing time ranges and unknown groups before using a low count. The probe limits each batch to 4,096 distinct counter keys. It cannot see local cache hits, prove a person read an output, or establish that deletion is safe.
 
+### SSH with a remote checkout
+
+Before starting `vp run dev:desktop`, set `T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH`
+on the client machine to the runnable server entry point in an existing remote
+checkout, such as `C:\src\t3code\apps\server\dist\bin.mjs` on Windows.
+Desktop SSH connections then use that entry point instead of downloading a server
+release. On Windows, `node.exe` must be on the non-interactive SSH session's PATH
+and satisfy the server's Node version requirement. T3 Code does not install Node
+or the checkout. This setting applies only to development desktop builds.
+
 ### Replay provider
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model. Add scenarios under `SCENARIOS` pointing at a generic ACP fixture (`registry_transcript.ndjson`) or a file in `apps/server/scripts/dev-replay`.
