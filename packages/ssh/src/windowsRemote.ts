@@ -637,8 +637,14 @@ try {
     if (-not $current) { $current = Read-Owner $LauncherFile }
     # Another client may have stopped/replaced this launch while we waited.
     if ($current -and $current.token -eq $launch.token) {
-      if (Test-ServerMigrating $server $StateDir) {
-        $failure = 'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.'
+      # The launcher removes its permit only for a server it keeps, ready or still upgrading
+      # its database. That migration may have finished since, so its decision stands.
+      if ($server -and -not $server.HasExited -and -not (Test-Path -LiteralPath $LauncherFile) -and -not (Test-Path -LiteralPath $StopFile)) {
+        $failure = if (Test-ServerMigrating $server $StateDir) {
+          'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.'
+        } else {
+          'Remote T3 server is still running but did not become ready. Retry the connection; the server was left running.'
+        }
       } else {
         try { Read-ServerLogs | ForEach-Object { [Console]::Error.WriteLine($_) } }
         finally { Stop-OwnedServer }

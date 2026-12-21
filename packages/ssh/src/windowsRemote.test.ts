@@ -207,12 +207,14 @@ else if (args[0] === 'serve') {
   // pwsh on Linux relays redirected output through the launcher, which exits; Windows
   // gives the server the log file itself, so its later writes never fail.
   process.stdout.on('error', () => {});
-  // As t3 does, migrations run before HTTP listens.
+  // As t3 does, migrations run before HTTP listens. Their lines go to the log file directly,
+  // as a Windows server's do after the launcher exits.
+  const log = (line) => NodeFSP.appendFileSync(NodePath.join(home, 'ssh-launch/${stateKey}/server.log'), line + '\\n');
   const migrationMs = Number(process.env.T3_FIXTURE_MIGRATION_MS || 0);
   if (migrationMs === 0) listen();
   else {
-    console.log('${DATABASE_MIGRATIONS_STARTED_MESSAGE}');
-    setTimeout(() => { console.log('${DATABASE_MIGRATIONS_FINISHED_MESSAGE}'); listen(); }, migrationMs);
+    log('${DATABASE_MIGRATIONS_STARTED_MESSAGE}');
+    setTimeout(() => { log('${DATABASE_MIGRATIONS_FINISHED_MESSAGE}'); listen(); }, migrationMs);
   }
 }
 else if (args[1] === 'runtime-port') {
@@ -245,9 +247,11 @@ else if (args[1] === 'pick-port') {
 else if (args[1] === 'wait-ready') {
   if (process.env.T3_FIXTURE_READINESS_FAILED) process.exit(Number(process.env.T3_FIXTURE_READINESS_FAILED));
   const deadline = Date.now() + Number(args[3]);
+  // Models a bootstrap that reaches its failure cleanup late.
+  const late = process.env.T3_FIXTURE_LAUNCHER ? 0 : Number(process.env.T3_FIXTURE_BOOTSTRAP_LATE_MS || 0);
   function probe() {
     const request = http.get({hostname:'127.0.0.1', port:Number(args[2]), timeout:1000}, res => { res.resume(); });
-    request.on('error', error => { if (Date.now() < deadline) probe(); else process.exitCode = error.code === 'ECONNREFUSED' ? 2 : 1; });
+    request.on('error', error => { if (Date.now() < deadline) probe(); else setTimeout(() => { process.exitCode = error.code === 'ECONNREFUSED' ? 2 : 1; }, late); });
     request.on('timeout', () => { request.destroy(); });
   }
   probe();
@@ -322,7 +326,7 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
     return @{ ReturnValue = 0; Sid = $sid }
   }
   $launcher = Join-Path $StateDir 'run-server.ps1'
-  $content = $processStartTimeFixture + [Environment]::NewLine + [IO.File]::ReadAllText($launcher).Replace(' -WindowStyle Hidden', '')
+  $content = $processStartTimeFixture + [Environment]::NewLine + '$env:T3_FIXTURE_LAUNCHER = ''1''' + [Environment]::NewLine + [IO.File]::ReadAllText($launcher).Replace(' -WindowStyle Hidden', '')
   if ($env:T3_FIXTURE_OWNER_FAILURE) {
     New-Item -ItemType Directory -Path (Join-Path $StateDir 'owner.json.next'), (Join-Path $StateDir 'launch-error') | Out-Null
   }
@@ -704,6 +708,26 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
       expect(() => process.kill(pid, 0)).not.toThrow();
 
       delete env.T3_FIXTURE_READY_MS;
+      const retried = await runOperation("launch");
+      expect(retried.code, retried.stderr).toBe(0);
+      expect(
+        JSON.parse(await NodeFSP.readFile(NodePath.join(state, "owner.json"), "utf8")).pid,
+      ).toBe(pid);
+    });
+
+    it("keeps a server the launcher kept upgrading after its migration finishes", async () => {
+      env.T3_FIXTURE_MIGRATION_MS = "2500";
+      env.T3_FIXTURE_READY_MS = "500";
+      env.T3_FIXTURE_GRACE_MS = "500";
+      env.T3_FIXTURE_BOOTSTRAP_LATE_MS = "2500";
+      const late = await runOperation("launch");
+      expect(late.code).toBe(1);
+      expect(late.stderr).toContain("the server was left running");
+      const pid = Number(await NodeFSP.readFile(NodePath.join(root, "started-server"), "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      delete env.T3_FIXTURE_READY_MS;
+      delete env.T3_FIXTURE_BOOTSTRAP_LATE_MS;
       const retried = await runOperation("launch");
       expect(retried.code, retried.stderr).toBe(0);
       expect(
