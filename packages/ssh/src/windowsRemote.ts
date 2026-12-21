@@ -4,12 +4,18 @@ import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
 } from "@t3tools/contracts";
+import {
+  DATABASE_MIGRATION_PROGRESS_MESSAGE,
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@t3tools/shared/databaseMigrationLog";
 
 import {
   DEFAULT_REMOTE_PORT,
   REMOTE_ARCHIVE_CHECKSUMS_SECONDS,
   REMOTE_ARCHIVE_DOWNLOAD_SECONDS,
   REMOTE_ARCHIVE_LOCK_WAIT_SECONDS,
+  REMOTE_MIGRATION_GRACE_MS,
   REMOTE_PORT_SCAN_WINDOW,
   REMOTE_READY_TIMEOUT_MS,
   REMOTE_REUSE_READY_TIMEOUT_MS,
@@ -25,14 +31,20 @@ type WindowsRemoteOperation = "launch" | "pair" | "stop" | "logs";
 
 // Launch, stop, and launch cleanup wait this long on the shared launch lock.
 const WINDOWS_LOCK_WAIT_SECONDS =
-  Math.ceil((DESKTOP_UPDATE_IN_PROGRESS_TTL_MS + 2 * REMOTE_READY_TIMEOUT_MS) / 1000) + 30;
+  Math.ceil(
+    (DESKTOP_UPDATE_IN_PROGRESS_TTL_MS + 2 * REMOTE_READY_TIMEOUT_MS + REMOTE_MIGRATION_GRACE_MS) /
+      1000,
+  ) + 30;
 /** Stop may wait out the launch lock before killing the owned process tree. */
 export const WINDOWS_STOP_TIMEOUT_MS = (WINDOWS_LOCK_WAIT_SECONDS + 10) * 1000;
 export const WINDOWS_LAUNCH_TIMEOUT_MS =
   WINDOWS_LOCK_WAIT_SECONDS * 1000 +
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS +
   2 * REMOTE_READY_TIMEOUT_MS +
+  REMOTE_MIGRATION_GRACE_MS +
   30_000;
+
+const powerShellLiteral = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 const INVOKE_NATIVE = String.raw`
 # Windows PowerShell 5.1 turns native stderr into error records when its own
@@ -53,6 +65,27 @@ function Read-RuntimeRecord($Runner, [string] $RuntimeFile) {
   $record = Invoke-Runner $Runner @('__ssh-helper', 'runtime-port', $RuntimeFile)
   if ($LASTEXITCODE -ne 0 -or "$record" -notmatch '^(\d+) (\d+)( 127\.0\.0\.1)?$') { return $null }
   return @{ pid = [int] $Matches[1]; port = [int] $Matches[2] }
+}
+`;
+
+const NEW_SERVER_READINESS = String.raw`
+# Only a fresh launch owns these logs. A migration can take minutes before HTTP starts.
+function Test-ServerMigrating($Server, [string] $StateDirectory) {
+  if (-not $Server -or $Server.HasExited) { return $false }
+  $log = @('server.log', 'server.err.log') | ForEach-Object { Join-Path $StateDirectory $_ } |
+    Where-Object { Test-Path -LiteralPath $_ } |
+    ForEach-Object { Get-Content -LiteralPath $_ -Raw -Encoding UTF8 }
+  $log = $log -join [Environment]::NewLine
+  return ($log.Contains(${powerShellLiteral(DATABASE_MIGRATIONS_STARTED_MESSAGE)}) -or $log.Contains(${powerShellLiteral(DATABASE_MIGRATION_PROGRESS_MESSAGE)})) -and
+    -not $log.Contains(${powerShellLiteral(DATABASE_MIGRATIONS_FINISHED_MESSAGE)})
+}
+
+function Wait-NewServer($Runner, [int] $Port, $Limits, $Server, [string] $StateDirectory) {
+  Invoke-Runner $Runner @('__ssh-helper', 'wait-ready', $Port, $Limits.readyTimeoutMs, $Limits.readyProbeTimeoutMs) | Out-Null
+  if ($LASTEXITCODE -eq 0) { return $true }
+  if (-not (Test-ServerMigrating $Server $StateDirectory)) { return $false }
+  Invoke-Runner $Runner @('__ssh-helper', 'wait-ready', $Port, $Limits.migrationGraceMs, $Limits.readyProbeTimeoutMs) | Out-Null
+  return $LASTEXITCODE -eq 0
 }
 `;
 
@@ -172,6 +205,7 @@ $ErrorLogFile = Join-Path $StateDir 'server.err.log'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 
 ${INVOKE_NATIVE}
+${NEW_SERVER_READINESS}
 ${PROCESS_OWNERSHIP}
 
 function Stop-OwnedServer {
@@ -354,12 +388,13 @@ function Start-Server([int] $Port) {
     runner = $Runner; home = $T3Home; state = $StateDir; launcherId = $Config.launcherId
     port = $Port; token = [Guid]::NewGuid().ToString('N')
     lockWaitSeconds = $Config.lockWaitSeconds; readyTimeoutMs = $Config.readyTimeoutMs
-    readyProbeTimeoutMs = $Config.readyProbeTimeoutMs
+    readyProbeTimeoutMs = $Config.readyProbeTimeoutMs; migrationGraceMs = $Config.migrationGraceMs
   } | ConvertTo-Json -Compress
   $encodedConfig = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($launchConfig))
   $launcher = @'
 $ErrorActionPreference = 'Stop'
 ${INVOKE_NATIVE}
+${NEW_SERVER_READINESS}
 ${PROCESS_OWNERSHIP}
 $config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@@LAUNCH_CONFIG@@')) | ConvertFrom-Json
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -370,7 +405,7 @@ $ownerFile = Join-Path $config.state 'owner.json'
 $StopFile = Join-Path $config.state 'stop-pending.json'
 $errorFile = Join-Path $config.state 'launch-error'
 $server = $null
-$ready = $false
+$keepServer = $false
 $registered = $false
 $pendingFile = Join-Path $config.home 'ssh-launch/windows-pending.json'
 try {
@@ -406,34 +441,39 @@ try {
     $owner = $serverOwner | ConvertTo-Json -Compress
     [IO.File]::WriteAllText(($ownerFile + '.next'), $owner, $utf8)
     Move-Item -LiteralPath ($ownerFile + '.next') -Destination $ownerFile -Force
-    $runtimeDeadline = [DateTime]::UtcNow.AddMilliseconds($config.readyTimeoutMs)
-    Invoke-Runner $config.runner @('__ssh-helper', 'wait-ready', $config.port, $config.readyTimeoutMs, $config.readyProbeTimeoutMs) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Remote T3 server did not become ready.' }
-    # HTTP can answer before the discovery record is published. Keep aliases
-    # serialized until they can discover this exact server through its home.
-    $runtimeFile = Join-Path $config.home 'userdata/server-runtime.json'
-    while ($true) {
-      $runtime = Read-RuntimeRecord $config.runner $runtimeFile
-      if ($runtime -and $runtime.pid -eq $server.Id -and $runtime.port -eq $config.port) { break }
-      if ($server.HasExited) { throw 'Remote T3 server exited before publishing its runtime record.' }
-      if ([DateTime]::UtcNow -ge $runtimeDeadline) { throw 'Remote T3 server did not publish its runtime record.' }
-      Start-Sleep -Milliseconds 100
+    $readyBy = [DateTime]::UtcNow.AddMilliseconds($config.readyTimeoutMs)
+    if (Wait-NewServer $config.runner $config.port $config $server $config.state) {
+      # The record shares the readiness deadline, or the migration grace when readiness needed it.
+      $runtimeDeadline = if ([DateTime]::UtcNow -lt $readyBy) { $readyBy } else { $readyBy.AddMilliseconds($config.migrationGraceMs) }
+      # HTTP can answer before the discovery record is published. Keep aliases
+      # serialized until they can discover this exact server through its home.
+      $runtimeFile = Join-Path $config.home 'userdata/server-runtime.json'
+      while ($true) {
+        $runtime = Read-RuntimeRecord $config.runner $runtimeFile
+        if ($runtime -and $runtime.pid -eq $server.Id -and $runtime.port -eq $config.port) { break }
+        if ($server.HasExited) { throw 'Remote T3 server exited before publishing its runtime record.' }
+        if ([DateTime]::UtcNow -ge $runtimeDeadline) { throw 'Remote T3 server did not publish its runtime record.' }
+        Start-Sleep -Milliseconds 100
+      }
+    } elseif (-not (Test-ServerMigrating $server $config.state)) {
+      throw 'Remote T3 server did not become ready.'
     }
-    $ready = $true
+    # A server still upgrading its database stays running for the next connection.
+    $keepServer = $true
   } finally {
     try {
       if ($registered -and (Test-Path -LiteralPath $pendingFile)) {
         $pending = [IO.File]::ReadAllText($pendingFile) | ConvertFrom-Json
         if ($pending.token -eq $config.token) { Remove-Item -LiteralPath $pendingFile -Force }
       }
-      # Stop owns only the server after readiness; the launcher now exits.
-      if ($ready) { Remove-Item -LiteralPath $permitFile -Force }
+      # Stop owns only a kept server; the launcher now exits.
+      if ($keepServer) { Remove-Item -LiteralPath $permitFile -Force }
     } catch {
-      $ready = $false
+      $keepServer = $false
       throw
     } finally {
       try {
-        if ($server -and -not $ready) { Stop-ProcessTrees @($serverOwner) }
+        if ($server -and -not $keepServer) { Stop-ProcessTrees @($serverOwner) }
       } finally { $launchLock.Dispose() }
     }
   }
@@ -571,9 +611,11 @@ try {
 } finally {
   $launchLock.Dispose()
 }
+$server = $null
 try {
   Wait-Server $launch
-  if (-not (Test-Ready $remotePort $Config.readyTimeoutMs)) {
+  $server = Get-OwnedProcess (Read-Owner)
+  if (-not (Wait-NewServer $Runner $remotePort $Config $server $StateDir)) {
     throw "Remote T3 server did not become ready on 127.0.0.1:$remotePort."
   }
   $readyLock = Open-Lock (Join-Path $T3Home 'ssh-launch/windows.lock') $Config.lockWaitSeconds
@@ -595,8 +637,12 @@ try {
     if (-not $current) { $current = Read-Owner $LauncherFile }
     # Another client may have stopped/replaced this launch while we waited.
     if ($current -and $current.token -eq $launch.token) {
-      try { Read-ServerLogs | ForEach-Object { [Console]::Error.WriteLine($_) } }
-      finally { Stop-OwnedServer }
+      if (Test-ServerMigrating $server $StateDir) {
+        $failure = 'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.'
+      } else {
+        try { Read-ServerLogs | ForEach-Object { [Console]::Error.WriteLine($_) } }
+        finally { Stop-OwnedServer }
+      }
     }
   } finally { $lock.Dispose() }
   throw $failure
@@ -648,6 +694,7 @@ export function buildWindowsRemoteScript(
       defaultPort: DEFAULT_REMOTE_PORT,
       portScanWindow: REMOTE_PORT_SCAN_WINDOW,
       readyTimeoutMs: REMOTE_READY_TIMEOUT_MS,
+      migrationGraceMs: REMOTE_MIGRATION_GRACE_MS,
       reuseReadyTimeoutMs: REMOTE_REUSE_READY_TIMEOUT_MS,
       readyProbeTimeoutMs: SSH_READY_PROBE_TIMEOUT_MS,
       checksumsSeconds: REMOTE_ARCHIVE_CHECKSUMS_SECONDS,
