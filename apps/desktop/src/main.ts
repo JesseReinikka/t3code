@@ -22,6 +22,7 @@ import * as Electron from "electron";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WindowsPathRegistry, makeWindowsPathReader } from "@t3tools/shared/shell";
+import { readOrCreateLauncherId } from "@t3tools/ssh/launcherId";
 
 import * as DesktopIpc from "./ipc/DesktopIpc.ts";
 import * as ElectronApp from "./electron/ElectronApp.ts";
@@ -121,9 +122,7 @@ const layerDesktopSshEnvironment = Layer.unwrap(
         DesktopSshEnvironment.resolveDesktopSshCliRunner(environment, env),
       ),
       resolveLauncherId: yield* Effect.cached(
-        DesktopSshEnvironment.readOrCreateLauncherId(
-          environment.path.join(environment.stateDir, "ssh-launcher-id"),
-        ).pipe(
+        readOrCreateLauncherId(environment.path.join(environment.stateDir, "ssh-launcher-id")).pipe(
           Effect.provide(
             yield* Effect.context<FileSystem.FileSystem | SecureRandom.SecureRandom>(),
           ),

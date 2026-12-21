@@ -23879,5 +23879,10 @@
   "db7510b9fd01d062": "Remplacements",
   "4b0d04596075e4c8": "Chaque dépôt utilise le compte par défaut. Ajoutez un remplacement pour utiliser un autre identifiant pour un propriétaire ou un dépôt.",
   "1c62629150f90c20": "Tous les dépôts de ce propriétaire",
-  "d474542c17ada902": "Ajouter un remplacement"
+  "d474542c17ada902": "Ajouter un remplacement",
+  "05de5d1179de534b": [
+    "Ou saisissez ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " suivi d’un hôte SSH pour lier via SSH avec les clés SSH de cet environnement. Aucun code d’appairage n’est nécessaire."
+  ]
 }

@@ -23604,5 +23604,10 @@
   "db7510b9fd01d062": "Åsidosättningar",
   "4b0d04596075e4c8": "Alla repon använder standardkontot. Lägg till en åsidosättning för att använda en annan inloggning för en ägare eller ett repo.",
   "1c62629150f90c20": "Alla repon som ägaren har",
-  "d474542c17ada902": "Lägg till åsidosättning"
+  "d474542c17ada902": "Lägg till åsidosättning",
+  "05de5d1179de534b": [
+    "Eller ange ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " och en SSH-värd för att länka via SSH med den här miljöns SSH-nycklar. Ingen parkopplingskod behövs."
+  ]
 }
