@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Build configs resolve the tag before an Effect runtime exists.
+import * as NodePath from "node:path";
 
 import type { DesktopBridge } from "@t3tools/contracts";
 import { defaultInclude, defineConfig } from "vite-plus";
@@ -7,6 +9,8 @@ import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
+import serverPackageJson from "../server/package.json" with { type: "json" };
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
@@ -33,6 +37,26 @@ const publicConfigDefine = {
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
 };
+
+const serverManifestPath = NodePath.join(import.meta.dirname, "../server/package.json");
+const serverBuildVersion =
+  process.env.APP_VERSION?.trim() ||
+  resolveTaggedSourceVersion(
+    NodePath.join(import.meta.dirname, "../.."),
+    serverPackageJson.version,
+  );
+
+/** Main names the version of the server it bundles, so it reports what the server bundle does. */
+const serverBuildVersionManifest = (): Rolldown.Plugin => ({
+  name: "t3code:server-build-version",
+  load(id) {
+    if (NodePath.resolve(id) !== serverManifestPath) return null;
+    return {
+      code: JSON.stringify({ ...serverPackageJson, version: serverBuildVersion }),
+      moduleType: "json",
+    };
+  },
+});
 
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
 
@@ -110,6 +134,7 @@ export default defineConfig({
         },
       },
       outputOptions: { codeSplitting: false },
+      plugins: [serverBuildVersionManifest()],
       entry: ["src/main.ts"],
       clean: true,
       deps: {
