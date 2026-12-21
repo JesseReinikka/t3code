@@ -50,3 +50,13 @@ It rebases every feature onto `vX.Y.Z`, then rebuilds `combined`. On a conflict 
 ## Release
 
 A release is a `combined` commit. The Windows PC's Releases thread builds the patch from `git diff <tag> combined`, tests it on Windows 10 and 11, and publishes `vX.Y.Z-combined.N` with `T3Code-X.Y.Z-Combined-Windows-x64.zip`, whose installer applies every feature. Hand it the tag, the `combined` commit and each feature's checks. Tags before this flow are `vX.Y.Z-windows-ssh.N`.
+
+SSH launches of a `X.Y.Z-combined.N` build download their runtime from this fork's release of that version, never upstream's. So every release also publishes, built by `fork/build-runtime.sh X.Y.Z-combined.N <public-config.env>` in a throwaway worktree of the `combined` commit:
+
+| Asset                                  | Host                      |
+| -------------------------------------- | ------------------------- |
+| `t3-X.Y.Z-combined.N-linux-x64.tar.gz` | Linux x64                 |
+| `t3-X.Y.Z-combined.N-win32-x64.zip`    | Windows x64               |
+| `SHA256SUMS`                           | checked before installing |
+
+`public-config.env` holds the official release's public T3 Connect values (`T3CODE_CLERK_PUBLISHABLE_KEY`, `T3CODE_CLERK_JWT_TEMPLATE`, `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`, `T3CODE_RELAY_URL`). The patch packs the `apps/server/dist` and `apps/desktop/dist-electron` the same run stamped with the release version. Publish the runtimes with the patch: a desktop on the new patch cannot start a server on an SSH host that cannot download them.
