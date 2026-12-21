@@ -10,12 +10,21 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
+import {
+  parseSshResolveOutput,
+  remoteStateKey,
+  resolveSshConnectionKey,
+  runSshCommand,
+} from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 
 const encoder = new TextEncoder();
 
-const makeFailedProcess = (input: { readonly stdout: string; readonly stderr?: string }) => {
+const makeExitedProcess = (input: {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr?: string;
+}) => {
   const stdoutStream = Stream.make(encoder.encode(input.stdout));
   const stderrStream = input.stderr ? Stream.make(encoder.encode(input.stderr)) : Stream.empty;
   return ChildProcessSpawner.makeHandle({
@@ -23,8 +32,11 @@ const makeFailedProcess = (input: { readonly stdout: string; readonly stderr?: s
     stdout: stdoutStream,
     stderr: stderrStream,
     all: Stream.empty,
-    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(input.exitCode)),
+    exitStatus: Effect.succeed({
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(input.exitCode),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -56,7 +68,9 @@ describe("ssh command", () => {
     const spawned: Array<ReadonlyArray<string>> = [];
     const spawner = ChildProcessSpawner.make((command) => {
       if (ChildProcess.isStandardCommand(command)) spawned.push(command.args.map(String));
-      return Effect.succeed(makeFailedProcess({ stdout: "", stderr: "bad hostname\n" }));
+      return Effect.succeed(
+        makeExitedProcess({ exitCode: 1, stdout: "", stderr: "bad hostname\n" }),
+      );
     });
     return runSshCommand(
       { alias: "-oProxyCommand=false", hostname: "devbox", username: null, port: null },
@@ -69,6 +83,28 @@ describe("ssh command", () => {
       Effect.provide(
         Layer.merge(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      ),
+    );
+  });
+
+  it.effect("gives every spelling of one SSH host the same connection key", () => {
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        makeExitedProcess({ exitCode: 0, stdout: "hostname 192.168.50.53\nuser jesse\nport 22\n" }),
+      ),
+    );
+    const keyOf = (username: string | null, port: number | null) =>
+      resolveSshConnectionKey({ alias: "backup", hostname: "backup", username, port });
+    return Effect.gen(function* () {
+      assert.equal(yield* keyOf("jesse", 22), yield* keyOf(null, null));
+      assert.notEqual(yield* keyOf(null, 2222), yield* keyOf(null, null));
+      assert.notEqual(yield* keyOf("root", null), yield* keyOf(null, null));
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          NodeServices.layer,
           Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
         ),
       ),
@@ -101,7 +137,9 @@ describe("ssh command", () => {
 
   it.effect("redacts credentials from stdout in non-zero command failures", () => {
     const spawner = ChildProcessSpawner.make(() =>
-      Effect.succeed(makeFailedProcess({ stdout: '{"credential":"pairing-secret"}\n' })),
+      Effect.succeed(
+        makeExitedProcess({ exitCode: 1, stdout: '{"credential":"pairing-secret"}\n' }),
+      ),
     );
     const layerSpawner = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner);
     const layerProcess = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerSpawner);

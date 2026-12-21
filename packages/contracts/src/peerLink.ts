@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import type { DesktopSshEnvironmentTarget } from "./ipc.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -42,13 +43,51 @@ export const PeerLinkName = Schema.Struct({
 });
 export type PeerLinkName = typeof PeerLinkName.Type;
 
+const SSH_PEER_ADDRESS_SCHEME = "ssh://";
+
+/**
+ * The SSH alias or `user@host` an `ssh://` link address names, or undefined for any other
+ * address. Linking there starts or reuses T3 Code on that host and forwards a local port to it.
+ */
+export const sshPeerDestination = (address: string) => {
+  const trimmed = address.trim();
+  if (!trimmed.toLowerCase().startsWith(SSH_PEER_ADDRESS_SCHEME)) return undefined;
+  const destination = trimmed.slice(SSH_PEER_ADDRESS_SCHEME.length).replace(/\/+$/u, "");
+  return destination === "" ? undefined : destination;
+};
+
+/** Whether `address` reaches its peer over SSH, so only the environment that linked it can use it. */
+export const isSshPeerAddress = (address: string) => sshPeerDestination(address) !== undefined;
+
+/** The link address that reaches `destination` over SSH. */
+export const sshPeerAddress = (destination: string) => `${SSH_PEER_ADDRESS_SCHEME}${destination}`;
+
+/**
+ * The destination a saved desktop SSH route connects to, as the desktop does: its alias, under
+ * the user and port the route pins. Only the SSH configuration that saved it resolves the alias.
+ */
+export const sshTargetDestination = (target: DesktopSshEnvironmentTarget) => {
+  const host = target.alias || target.hostname;
+  return [
+    target.username === null ? "" : `${target.username}@`,
+    host.includes(":") ? `[${host}]` : host,
+    target.port === null ? "" : `:${target.port}`,
+  ].join("");
+};
+
 export const PeerLinkCreateInput = Schema.Struct({
-  /** Where the peer answers: an https, Tailscale, LAN or loopback base URL. */
+  /**
+   * Where the peer answers: an https, Tailscale, LAN or loopback base URL, or
+   * `ssh://<SSH alias or user@host>`.
+   */
   url: TrimmedNonEmptyString,
   /** More addresses for the same peer, tried after `url`. */
   alternateUrls: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-  /** A pairing code from the peer (`t3 pair` there, or its Connections settings). */
-  pairingCode: TrimmedNonEmptyString,
+  /**
+   * A pairing code from the peer (`t3 pair` there, or its Connections settings). Optional
+   * when `url` is an `ssh://` address: linking issues one there over SSH.
+   */
+  pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
   access: AuthMcpClientAccess,
   /**
    * The environment the user means. Addresses that answer as another one are
@@ -257,7 +296,8 @@ export const PeerLinkRequestAnswerInput = Schema.Struct({
       /** The addresses the client knows for that machine, most preferred first. */
       urls: Schema.NonEmptyArray(TrimmedNonEmptyString),
       access: AuthMcpClientAccess,
-      pairingCode: TrimmedNonEmptyString,
+      /** Optional when the first address is an `ssh://` address. */
+      pairingCode: Schema.optionalKey(TrimmedNonEmptyString),
     }),
     /** Answers with a machine this environment is already linked to, as it is. */
     Schema.Struct({ type: Schema.Literal("use-existing"), environmentId: EnvironmentId }),

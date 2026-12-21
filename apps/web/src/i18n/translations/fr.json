@@ -23528,5 +23528,10 @@
   "020d18c320e5dd3f": "Descendre",
   "f706aecb14cff5d5": ["Entrée : ", ["tokens"], ", ", ["cached"], " en cache"],
   "4dfea773d58f15a8": ["Entrée : ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Sortie : ", ["tokens"]],
+  "05de5d1179de534b": [
+    "Ou saisissez ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " suivi d’un hôte SSH pour lier via SSH avec les clés SSH de cet environnement. Aucun code d’appairage n’est nécessaire."
+  ]
 }

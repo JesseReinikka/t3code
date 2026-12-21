@@ -23421,5 +23421,10 @@
   "020d18c320e5dd3f": "Bajar",
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Salida: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
+  "05de5d1179de534b": [
+    "O introduce ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " y un host SSH para vincular por SSH con las claves SSH de este entorno. No hace falta código de emparejamiento."
+  ]
 }

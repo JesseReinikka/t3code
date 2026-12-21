@@ -10,12 +10,14 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -438,6 +440,54 @@ describe("DesktopBackendManager", () => {
       yield* Deferred.succeed(finishOutputDrain, void 0);
       assert.equal((yield* Fiber.join(runFiber)).code.pipe(Option.getOrUndefined), 1);
     }),
+  );
+
+  it.live("lets a backend that cannot catch SIGTERM run its cleanup when stopped", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const marker = `${cwd}/cleaned`;
+      // Like Windows, where kill() is TerminateProcess: SIGTERM ends it without cleanup.
+      const backend = `
+        process.on("SIGTERM", () => process.exit(1));
+        new (require("node:net").Socket)({ fd: 8, readable: true, writable: false })
+          .once("end", () => {
+            require("node:fs").writeFileSync(process.argv[1], "cleaned");
+            process.exit(0);
+          })
+          .resume();
+        process.stdout.write("ready\\n");
+      `;
+      const ready = yield* Deferred.make<void>();
+      const scope = yield* Scope.make();
+      yield* DesktopBackendManager.runBackendProcess({
+        ...baseConfig,
+        executablePath: process.execPath,
+        args: ["-e", backend, marker],
+        cwd,
+        bootstrap: { ...baseConfig.bootstrap, desktopShutdownFd: 8 },
+        desktopTelemetryStream: Stream.empty,
+        onOutput: (_stream, chunk) =>
+          new TextDecoder().decode(chunk).includes("ready")
+            ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      }).pipe(
+        Scope.provide(scope),
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            layerHealthyHttpClient,
+            Layer.mock(NetService.NetService, {}),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(ready);
+
+      yield* Scope.close(scope, Exit.void);
+
+      assert.isTrue(yield* fs.exists(marker));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>

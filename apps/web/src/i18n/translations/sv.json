@@ -23262,5 +23262,10 @@
   "020d18c320e5dd3f": "Flytta ned",
   "f706aecb14cff5d5": ["Indata: ", ["tokens"], ", ", ["cached"], " cachade"],
   "4dfea773d58f15a8": ["Indata: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]],
+  "05de5d1179de534b": [
+    "Eller ange ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " och en SSH-värd för att länka via SSH med den här miljöns SSH-nycklar. Ingen parkopplingskod behövs."
+  ]
 }

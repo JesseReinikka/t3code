@@ -23121,5 +23121,10 @@
   "020d18c320e5dd3f": "Move down",
   "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
   "4dfea773d58f15a8": ["Input: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Output: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
+  "05de5d1179de534b": [
+    "Or enter ",
+    { "t": "code", "i": 1, "c": "ssh://" },
+    " and an SSH host to link over SSH with this environment's SSH keys. No pairing code needed."
+  ]
 }

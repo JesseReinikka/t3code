@@ -454,6 +454,21 @@ export const resolveSshTarget = Effect.fn("ssh/command.resolveSshTarget")(functi
   );
 });
 
+/**
+ * The key of the connection `ssh` makes for `target`: its SSH config, with the target's own user
+ * and port on top. Every spelling of one host shares it, as SshEnvironmentManager's tunnels do.
+ */
+export const resolveSshConnectionKey = Effect.fn("ssh/command.resolveSshConnectionKey")(function* (
+  target: DesktopSshEnvironmentTarget,
+) {
+  const resolved = yield* resolveSshTarget(target.alias || target.hostname);
+  return targetConnectionKey({
+    ...resolved,
+    ...(target.username !== null ? { username: target.username } : {}),
+    ...(target.port !== null ? { port: target.port } : {}),
+  });
+});
+
 /** The control path of the user's signed-in ControlMaster for `target`, or null when none is live. */
 export const findLiveControlPath = Effect.fn("ssh/command.findLiveControlPath")(function* (
   target: DesktopSshEnvironmentTarget,
