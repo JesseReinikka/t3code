@@ -637,6 +637,8 @@ try {
     if (-not $current) { $current = Read-Owner $LauncherFile }
     # Another client may have stopped/replaced this launch while we waited.
     if ($current -and $current.token -eq $launch.token) {
+      # Read under the lock: a launcher that recorded its server late still decided for it.
+      $server = Get-OwnedProcess $current
       # The launcher removes its permit only for a server it keeps, ready or still upgrading
       # its database. That migration may have finished since, so its decision stands.
       if ($server -and -not $server.HasExited -and -not (Test-Path -LiteralPath $LauncherFile) -and -not (Test-Path -LiteralPath $StopFile)) {
