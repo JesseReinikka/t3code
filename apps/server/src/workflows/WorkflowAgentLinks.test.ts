@@ -63,6 +63,8 @@ const peerLinksLayer = (disabledByOrg?: string) => {
     Layer.provide(secrets),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(environment),
+    // SSH routes read the server's paths.
+    Layer.provide(config),
     Layer.provide(node),
     Layer.orDie,
   );
