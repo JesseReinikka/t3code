@@ -43,7 +43,11 @@ export function resolveRemoteRunner(input?: RemoteT3RunnerOptions) {
   if (archiveVersion !== "" && !EXACT_ARCHIVE_VERSION.test(archiveVersion)) {
     throw new SshInvalidArchiveVersionError({ archiveVersion });
   }
-  const releaseBaseUrl = cliReleaseBaseUrl(archiveVersion, input?.releaseBaseUrl ?? undefined);
+  // The runner scripts append `/v<version>/<file>` to this string.
+  const releaseBaseUrl = cliReleaseBaseUrl(
+    archiveVersion,
+    input?.releaseBaseUrl ?? undefined,
+  ).replace(/\/+$/u, "");
   return { nodeScriptPath, archiveVersion, releaseBaseUrl };
 }
 
