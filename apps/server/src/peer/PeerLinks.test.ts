@@ -774,6 +774,62 @@ it.effect.each(["http", "ssh"] as const)(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("renewals from two clients at once leave one session there, the saved one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b, "full-access");
+
+      yield* Effect.all([linkTo(a.links, b, "full-access"), linkTo(a.links, b, "read-only")], {
+        concurrency: "unbounded",
+      });
+
+      const saved = (yield* a.links.resolve(box.environmentId)).token;
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, saved)).not.toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** This machine's secret store, which fails to save while `failing` is set, as on a full disk. */
+const secretsFailingWhile = (failing: Ref.Ref<boolean>) =>
+  Layer.effect(
+    ServerSecretStore.ServerSecretStore,
+    Effect.map(ServerSecretStore.make, (store) =>
+      ServerSecretStore.ServerSecretStore.of({
+        ...store,
+        set: (name, value) =>
+          Effect.flatMap(Ref.get(failing), (fail) =>
+            fail
+              ? Effect.fail(
+                  new ServerSecretStore.SecretStorePersistError({ resource: name, cause: null }),
+                )
+              : store.set(name, value),
+          ),
+      }),
+    ),
+  );
+
+it.effect("ends the new session when a renewal cannot save its token", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const failing = yield* Ref.make(false);
+      const a = yield* makeA(laptop, secretsFailingWhile(failing));
+      yield* linkTo(a.links, b, "full-access");
+      yield* Ref.set(failing, true);
+
+      yield* linkTo(a.links, b, "read-only").pipe(Effect.flip);
+
+      expect(yield* linkedSessions(b)).toEqual([]);
+      yield* Ref.set(failing, false);
+      yield* linkTo(a.links, b, "read-only");
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("ends a moved link's previous session only at the addresses it had", () =>
   Effect.scoped(
     Effect.gen(function* () {
