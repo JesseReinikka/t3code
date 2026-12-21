@@ -45,12 +45,14 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
   return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
+/** The GitHub repository that publishes release `version`. */
+function releaseRepositoryOf(version: string): string {
+  return FORK_RELEASE_VERSION.test(version) ? FORK_RELEASE_REPOSITORY : CLI_RELEASE_REPOSITORY;
+}
+
 /** Where release `version` publishes its assets: `baseUrl` when set, else the GitHub releases of its repository. */
 export function cliReleaseBaseUrl(version: string, baseUrl?: string): string {
-  const repository = FORK_RELEASE_VERSION.test(version)
-    ? FORK_RELEASE_REPOSITORY
-    : CLI_RELEASE_REPOSITORY;
-  return baseUrl?.trim() || `https://github.com/${repository}/releases/download`;
+  return baseUrl?.trim() || `https://github.com/${releaseRepositoryOf(version)}/releases/download`;
 }
 
 /** Whether fork release `version` is built on the upstream release `upstreamVersion`. */
@@ -143,9 +145,10 @@ export function acceptsTrackSwitchRelease(
   );
 }
 
-/** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
-export function cliReleaseIndexPageUrl(page: number, pageSize = 100): string {
-  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases?per_page=${pageSize}&page=${page}`;
+/** Page until the channel matches; nightlies can push preview/stable releases past the first page.
+ * A build of a fork release `forVersion` lists its fork's releases, the ones it can update to. */
+export function cliReleaseIndexPageUrl(page: number, pageSize = 100, forVersion = ""): string {
+  return `https://api.github.com/repos/${releaseRepositoryOf(forVersion)}/releases?per_page=${pageSize}&page=${page}`;
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. */
