@@ -96,7 +96,8 @@ export const resolveDesktopSshCliRunner = (
   }
   const releaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
   return {
-    archiveVersion: environment.appVersion,
+    // A fork's patch keeps the upstream app's version, so name the server this build bundles.
+    archiveVersion: serverPackageJson.version,
     ...(releaseBaseUrl === undefined ? {} : { releaseBaseUrl }),
   };
 };
