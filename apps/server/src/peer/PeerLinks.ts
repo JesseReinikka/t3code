@@ -775,45 +775,63 @@ const make = Effect.gen(function* () {
     // The token goes under a name of its own before the row points at it,
     // so the row and its token are replaced together.
     const secretName = yield* newSecretName;
-    const previous = yield* Effect.gen(function* () {
+    const replace = Effect.gen(function* () {
       if (Option.isSome(row)) yield* endPreviousSession(row.value, peer);
       yield* secrets
         .set(secretName, new TextEncoder().encode(issued.access_token))
         .pipe(Effect.catch(failStorage));
       // A token no row names could never be removed.
-      return yield* Effect.gen(function* () {
+      yield* Effect.gen(function* () {
         const urlsJson = yield* encodeUrls(addresses).pipe(Effect.catch(failStorage));
-        const previous = yield* readRow(peer.environmentId);
-        yield* sql`
-        INSERT INTO peer_environment_links (
-          environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
-          last_reached_at, last_error, fenced
-        ) VALUES (
-          ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson}, ${linked.access},
-          ${DateTime.formatIso(linked.linkedAt)}, ${DateTime.formatIso(linked.expiresAt)},
-          ${DateTime.formatIso(now)}, NULL, 1
-        )
-        ON CONFLICT (environment_id) DO UPDATE SET
-          secret_name = excluded.secret_name,
-          fenced = excluded.fenced,
-          label = excluded.label,
-          urls_json = excluded.urls_json,
-          access = excluded.access,
-          linked_at = excluded.linked_at,
-          expires_at = excluded.expires_at,
-          last_reached_at = excluded.last_reached_at,
-          last_error = NULL
-      `.pipe(Effect.catch(failStorage));
-        return previous;
+        // Saves only over the link whose session this renewal ended. A change another process,
+        // such as `t3 environment link`, made meanwhile is never overwritten.
+        const saved = Option.isSome(row)
+          ? yield* sql`
+              UPDATE peer_environment_links SET
+                secret_name = ${secretName},
+                fenced = 1,
+                label = ${linked.label},
+                urls_json = ${urlsJson},
+                access = ${linked.access},
+                linked_at = ${DateTime.formatIso(linked.linkedAt)},
+                expires_at = ${DateTime.formatIso(linked.expiresAt)},
+                last_reached_at = ${DateTime.formatIso(now)},
+                last_error = NULL
+              WHERE environment_id = ${linked.environmentId}
+                AND secret_name = ${row.value.secret_name}
+              RETURNING environment_id
+            `.pipe(Effect.catch(failStorage))
+          : yield* sql`
+              INSERT INTO peer_environment_links (
+                environment_id, secret_name, label, urls_json, access, linked_at, expires_at,
+                last_reached_at, last_error, fenced
+              ) VALUES (
+                ${linked.environmentId}, ${secretName}, ${linked.label}, ${urlsJson},
+                ${linked.access}, ${DateTime.formatIso(linked.linkedAt)},
+                ${DateTime.formatIso(linked.expiresAt)}, ${DateTime.formatIso(now)}, NULL, 1
+              )
+              ON CONFLICT (environment_id) DO NOTHING
+              RETURNING environment_id
+            `.pipe(Effect.catch(failStorage));
+        if (saved.length === 0) {
+          return yield* new PeerLinkError({
+            reason: "storage",
+            message: `The link to ${peer.label} changed meanwhile, so this renewal was not saved. Try again.`,
+          });
+        }
       }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
     }).pipe(
       // Until the new link is saved, a failure must not leave its session active there.
       Effect.onError(() => revokeAt(pairing.origin, issued.access_token).pipe(Effect.ignore)),
     );
-    // The old token's session ended above.
-    if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
-      yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
-    }
+    yield* Effect.gen(function* () {
+      yield* replace;
+      // The old token's session ended above.
+      if (Option.isSome(row)) yield* secrets.remove(row.value.secret_name).pipe(Effect.ignore);
+    }).pipe(
+      // A caller that goes away, such as a closed Settings window, must not stop a swap halfway.
+      Effect.uninterruptible,
+    );
     return { link: linked, alreadyLinked: false };
   });
 

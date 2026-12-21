@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -118,7 +119,19 @@ const makeA = (
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
+      secrets: Context.get(context, ServerSecretStore.ServerSecretStore),
     })),
+  );
+
+/** Another links service on A's database and secrets, as `t3 environment link` builds its own. */
+const linksBeside = (a: Effect.Success<ReturnType<typeof makeA>>) =>
+  layerLinkingEnvironment(
+    laptop,
+    Layer.succeed(ServerSecretStore.ServerSecretStore, a.secrets),
+    Layer.succeed(SqlClient.SqlClient, a.sql),
+  ).pipe(
+    Layer.build,
+    Effect.map((context) => Context.get(context, PeerLinks.PeerLinks)),
   );
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
@@ -792,6 +805,28 @@ it.effect("renewals from two clients at once leave one session there, the saved 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("renewals from two processes at once leave one session there, the saved one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const cli = yield* linksBeside(a);
+      yield* linkTo(a.links, b, "full-access");
+
+      const renewals = yield* Effect.forEach(
+        [linkTo(a.links, b, "full-access"), linkTo(cli, b, "read-only")],
+        Effect.exit,
+        { concurrency: "unbounded" },
+      );
+
+      expect(renewals.some(Exit.isSuccess)).toBe(true);
+      const saved = (yield* a.links.resolve(box.environmentId)).token;
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, saved)).not.toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 /** This machine's secret store, which fails to save while `failing` is set, as on a full disk. */
 const secretsFailingWhile = (failing: Ref.Ref<boolean>) =>
   Layer.effect(
@@ -811,6 +846,30 @@ const secretsFailingWhile = (failing: Ref.Ref<boolean>) =>
     ),
   );
 
+/** This machine's secret store, whose second save waits for `release` after signalling `saving`. */
+const secretsHeldWhileSaving = (
+  saving: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+) =>
+  Layer.effect(
+    ServerSecretStore.ServerSecretStore,
+    Effect.map(ServerSecretStore.make, (store) => {
+      let saves = 0;
+      return ServerSecretStore.ServerSecretStore.of({
+        ...store,
+        set: (name, value) =>
+          Effect.suspend(() =>
+            (saves += 1) === 2
+              ? Deferred.succeed(saving, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(store.set(name, value)),
+                )
+              : store.set(name, value),
+          ),
+      });
+    }),
+  );
+
 it.effect("ends the new session when a renewal cannot save its token", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -826,6 +885,35 @@ it.effect("ends the new session when a renewal cannot save its token", () =>
       yield* Ref.set(failing, false);
       yield* linkTo(a.links, b, "read-only");
       expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("finishes a renewal whose caller goes away while it saves", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const saving = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const a = yield* makeA(laptop, secretsHeldWhileSaving(saving, release));
+      yield* linkTo(a.links, b, "full-access");
+      const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+      const renewal = yield* linkTo(a.links, b, "read-only").pipe(Effect.forkChild);
+
+      yield* Deferred.await(saving);
+      const interrupting = yield* Fiber.interrupt(renewal).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(interrupting);
+
+      expect(yield* a.links.get(box.environmentId)).toMatchObject(
+        Option.some({ access: "read-only" }),
+      );
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+      expect(yield* writeWith(b, (yield* a.links.resolve(box.environmentId)).token)).toBe(
+        "refused",
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
