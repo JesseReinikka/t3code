@@ -50,9 +50,14 @@ export function cliReleaseBaseUrl(version: string, baseUrl?: string): string {
   const repository = FORK_RELEASE_VERSION.test(version)
     ? FORK_RELEASE_REPOSITORY
     : CLI_RELEASE_REPOSITORY;
-  return (baseUrl?.trim() || `https://github.com/${repository}/releases/download`).replace(
-    /\/+$/,
-    "",
+  return baseUrl?.trim() || `https://github.com/${repository}/releases/download`;
+}
+
+/** Whether fork release `version` is built on the upstream release `upstreamVersion`. */
+export function isForkReleaseOf(version: string, upstreamVersion: string): boolean {
+  return (
+    FORK_RELEASE_VERSION.test(version) &&
+    version.replace(FORK_RELEASE_VERSION, "") === upstreamVersion
   );
 }
 

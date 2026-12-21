@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   cliArchiveTarCommand,
+  cliReleaseAssetUrl,
   cliReleaseBaseUrl,
+  isForkReleaseOf,
   newestCliReleaseVersion,
   parseChecksums,
 } from "./cliRelease.ts";
@@ -38,9 +40,24 @@ describe("cliRelease", () => {
       "https://github.com/pingdotgg/t3code/releases/download",
     ],
     ["0.1.16-combined.2", undefined, "https://github.com/JesseReinikka/t3code/releases/download"],
-    ["0.1.16-combined.2", "https://mirror.example/t3/", "https://mirror.example/t3"],
+    ["0.1.16-combined.2", "https://mirror.example/t3", "https://mirror.example/t3"],
   ])("downloads release %s with base URL %s from %s", (version, baseUrl, expected) => {
     expect(cliReleaseBaseUrl(version, baseUrl)).toBe(expected);
+  });
+
+  it("keeps a signed mirror's token intact", () => {
+    expect(
+      cliReleaseAssetUrl("0.1.16", "SHA256SUMS", "https://mirror.example/t3/?token=abc/"),
+    ).toBe("https://mirror.example/t3/v0.1.16/SHA256SUMS?token=abc/");
+  });
+
+  it.each([
+    ["0.1.16-combined.2", "0.1.16", true],
+    ["0.1.16-combined.2", "0.1.17", false],
+    ["0.1.16-combined.2", "0.1.16-combined.1", false],
+    ["0.1.16", "0.1.16", false],
+  ])("fork release %s builds on upstream %s: %s", (version, upstream, expected) => {
+    expect(isForkReleaseOf(version, upstream)).toBe(expected);
   });
 
   it("picks the newest non-draft release on the requested channel", () => {
