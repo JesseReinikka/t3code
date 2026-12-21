@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Argument, Command } from "effect/cli";
+import { isForkReleaseOf } from "@t3tools/shared/cliRelease";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { compareExactServiceVersions, isExactServiceVersion } from "../cloud/serviceProtocol.ts";
@@ -149,14 +150,18 @@ const decodeRunningServer = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ pid: Schema.Number, serverVersion: Schema.String })),
 );
 
-/** True when the runtime file names `pid` and a server version at or above `ownVersion`. */
+/**
+ * True when the runtime file names `pid` and a server version at or above `ownVersion`.
+ * A fork release replaces the upstream release it builds on, which has the same migrations.
+ */
 export const keepsRunningServer = (runtimeJson: string, pid: number, ownVersion: string) =>
   Option.match(decodeRunningServer(runtimeJson), {
     onNone: () => false,
     onSome: (runtime) =>
       runtime.pid === pid &&
       isExactServiceVersion(runtime.serverVersion) &&
-      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0,
+      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0 &&
+      !isForkReleaseOf(ownVersion, runtime.serverVersion),
   });
 
 /** Exits 0 when the managed server `pid` runs this version or a newer one, else 1. */

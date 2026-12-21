@@ -24,6 +24,11 @@ it("keeps a same-or-newer server and replaces an older or unidentified one", () 
   assert.isFalse(keepsRunningServer("", 42, "0.1.6"));
 });
 
+it("replaces the upstream release a fork runner builds on", () => {
+  assert.isFalse(keepsRunningServer(runtime({ serverVersion: "0.1.16" }), 42, "0.1.16-combined.2"));
+  assert.isTrue(keepsRunningServer(runtime({ serverVersion: "0.1.17" }), 42, "0.1.16-combined.2"));
+});
+
 it("treats a response cut off mid-body as not ready", async () => {
   const server = NodeHttp.createServer((_request, response) => {
     response.writeHead(200);
