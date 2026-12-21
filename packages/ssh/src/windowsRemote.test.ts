@@ -10,6 +10,10 @@ import * as Effect from "effect/Effect";
 import { HttpClient } from "effect/http";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import {
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+} from "@t3tools/shared/databaseMigrationLog";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import type { RemoteT3RunnerOptions } from "./remoteRunner.ts";
@@ -110,6 +114,14 @@ describe.skipIf(!available || HostProcess.Platform.defaultValue() !== "linux")(
         script =
           script.slice(0, headerEnd) + "$Config.readyTimeoutMs = 1000\n" + script.slice(headerEnd);
       }
+      if (env.T3_FIXTURE_READY_MS) {
+        const headerEnd = script.indexOf("\n") + 1;
+        script =
+          script.slice(0, headerEnd) +
+          `$Config.readyTimeoutMs = ${env.T3_FIXTURE_READY_MS}\n` +
+          `$Config.migrationGraceMs = ${env.T3_FIXTURE_GRACE_MS}\n` +
+          script.slice(headerEnd);
+      }
       const result = await runPowerShell(fixture + script, env);
       try {
         const owner = JSON.parse(
@@ -187,11 +199,21 @@ else if (args[0] === 'serve') {
     }
     res.end('ready');
   });
-  server.listen(port, '127.0.0.1', () => {
+  const listen = () => server.listen(port, '127.0.0.1', () => {
     NodeFSP.mkdirSync(NodePath.join(home, 'userdata'), {recursive: true});
     if (!process.env.T3_FIXTURE_RUNTIME_NEVER) setTimeout(() => NodeFSP.writeFileSync(NodePath.join(home, 'userdata/server-runtime.json'), JSON.stringify({pid: process.pid, port, origin: 'http://127.0.0.1:' + port})), Number(process.env.T3_FIXTURE_RUNTIME_DELAY || 0));
     console.log('fixture server ready');
   });
+  // pwsh on Linux relays redirected output through the launcher, which exits; Windows
+  // gives the server the log file itself, so its later writes never fail.
+  process.stdout.on('error', () => {});
+  // As t3 does, migrations run before HTTP listens.
+  const migrationMs = Number(process.env.T3_FIXTURE_MIGRATION_MS || 0);
+  if (migrationMs === 0) listen();
+  else {
+    console.log('${DATABASE_MIGRATIONS_STARTED_MESSAGE}');
+    setTimeout(() => { console.log('${DATABASE_MIGRATIONS_FINISHED_MESSAGE}'); listen(); }, migrationMs);
+  }
 }
 else if (args[1] === 'runtime-port') {
   // As t3's helper does: v0.1.16 adds the loopback host the record's origin names; v0.1.15 printed no host.
@@ -656,6 +678,37 @@ function Invoke-CimMethod($ClassName, $MethodName, $Arguments, $InputObject) {
         .split("\n")
         .map((line) => JSON.parse(line));
       expect(calls.filter((args) => args[0] === "serve")).toHaveLength(1);
+    });
+
+    it("waits for a new server that is still upgrading its database", async () => {
+      env.T3_FIXTURE_MIGRATION_MS = "2000";
+      env.T3_FIXTURE_READY_MS = "500";
+      env.T3_FIXTURE_GRACE_MS = "10000";
+      const launched = await runOperation("launch");
+      expect(launched.code, launched.stderr).toBe(0);
+      expect(JSON.parse(launched.stdout).serverKind).toBe("managed");
+      const owner = JSON.parse(await NodeFSP.readFile(NodePath.join(state, "owner.json"), "utf8"));
+      expect(owner.pid).toBe(
+        Number(await NodeFSP.readFile(NodePath.join(root, "started-server"), "utf8")),
+      );
+    });
+
+    it("leaves a server upgrading past both waits running and reuses it on retry", async () => {
+      env.T3_FIXTURE_MIGRATION_MS = "6000";
+      env.T3_FIXTURE_READY_MS = "500";
+      env.T3_FIXTURE_GRACE_MS = "500";
+      const upgrading = await runOperation("launch");
+      expect(upgrading.code).toBe(1);
+      expect(upgrading.stderr).toContain("still upgrading its database");
+      const pid = Number(await NodeFSP.readFile(NodePath.join(root, "started-server"), "utf8"));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+
+      delete env.T3_FIXTURE_READY_MS;
+      const retried = await runOperation("launch");
+      expect(retried.code, retried.stderr).toBe(0);
+      expect(
+        JSON.parse(await NodeFSP.readFile(NodePath.join(state, "owner.json"), "utf8")).pid,
+      ).toBe(pid);
     });
 
     it("replaces an owned server stuck shutting down and stops its child process", async () => {

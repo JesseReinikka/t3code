@@ -3,6 +3,8 @@ export const DEFAULT_REMOTE_PORT = 3773;
 export const REMOTE_PORT_SCAN_WINDOW = 200;
 export const SSH_READY_PROBE_TIMEOUT_MS = 1_000;
 export const REMOTE_READY_TIMEOUT_MS = 60_000;
+// A new server still upgrading its database gets this much longer before HTTP must answer.
+export const REMOTE_MIGRATION_GRACE_MS = 120_000;
 export const REMOTE_REUSE_READY_TIMEOUT_MS = 2_000;
 // Cold archive launches download and extract ~70 MB and may wait on an install lock.
 // Lock waits must outlast both downloads and extraction; SSH must outlast install or wait plus readiness.
