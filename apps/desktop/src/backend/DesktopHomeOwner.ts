@@ -4,6 +4,11 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import {
+  SERVER_HANDOVER_FILE,
+  ServerHandoverOffer,
+  canClaimHandover,
+} from "@t3tools/shared/serverHandover";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -15,6 +20,7 @@ import * as Schema from "effect/Schema";
 import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
+import serverPackageJson from "../../../server/package.json" with { type: "json" };
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
@@ -114,6 +120,9 @@ const isSshLaunchedServe = (pid: number) =>
     }),
   );
 
+// The backend, not the app, runs against the database. A fork's patch keeps the upstream app's version.
+const BACKEND_VERSION = serverPackageJson.version;
+
 /**
  * A server that a T3 Code app on another machine launched over SSH, recorded as `managed`
  * under `<home>/ssh-launch/<key>/`. A newer one may have migrated the database past this app.
@@ -123,11 +132,11 @@ const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(fu
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { baseDir, appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
+  const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
   if (
     owner.serviceManaged === true ||
     owner.serverVersion === undefined ||
-    compareSemverVersions(owner.serverVersion, appVersion) > 0
+    compareSemverVersions(owner.serverVersion, BACKEND_VERSION) > 0
   ) {
     return false;
   }
@@ -206,14 +215,31 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
   },
 );
 
+const decodeHandoverOffer = Schema.decodeUnknownOption(Schema.fromJsonString(ServerHandoverOffer));
+
+/** A replaceable owner, which an SSH launch started, hands the home over once this app's backend claims it. */
+const backendCanClaimHome = Effect.fn("DesktopHomeOwner.backendCanClaimHome")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* DesktopEnvironment.DesktopEnvironment;
+  const raw = yield* fs
+    .readFileString(path.join(stateDir, SERVER_HANDOVER_FILE))
+    .pipe(Effect.option);
+  return Option.exists(
+    Option.flatMap(raw, decodeHandoverOffer),
+    (offer) => isProcessAlive(offer.pid) && canClaimHandover(offer, BACKEND_VERSION),
+  );
+});
+
 /**
- * Whether this app can own its T3 home: the lock frees within the release grace, or its owner is
- * reclaimable from SSH. Reclaim is retried because an SSH server may record itself while we wait.
+ * Whether this app can own its T3 home: the lock frees within the release grace, or its owner
+ * offers a handover or is reclaimable from SSH. Reclaim is retried because an SSH server may record itself while we wait.
  */
 export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable")(function* () {
   const deadline =
     (yield* Clock.currentTimeMillis) + Duration.toMillis(HOME_OWNERSHIP_RELEASE_GRACE);
   while (yield* isHomeOwnershipLocked()) {
+    if (yield* backendCanClaimHome()) return true;
     if (yield* reclaimHomeFromSshServer()) return true;
     if ((yield* Clock.currentTimeMillis) >= deadline) return false;
     yield* Effect.sleep(HOME_OWNERSHIP_RELEASE_POLL_INTERVAL);

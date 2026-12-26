@@ -117,7 +117,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
         yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
         yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
         yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
-        yield* writeRuntime("0.0.1");
+        yield* writeRuntime("99.0.0");
         assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
         assert.isNull(owner.exitCode ?? owner.signalCode);
 
@@ -155,6 +155,25 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
 });
 
 describe("DesktopHomeOwner.awaitHomeAvailable", () => {
+  it.effect("leaves an owner that offers a handover for the backend to claim", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const owner = new NodeSqlite.DatabaseSync(`${userdata}/server-owner.sqlite`);
+        owner.exec("BEGIN EXCLUSIVE;");
+        yield* fs.writeFileString(
+          `${userdata}/server-handover.json`,
+          JSON.stringify({ pid: process.pid, ownerId: "owner", serverVersion: "0.0.0" }),
+        );
+
+        const available = yield* DesktopHomeOwner.awaitHomeAvailable();
+
+        assert.isTrue(available);
+        owner.close();
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.live("reclaims a server launched over SSH that records itself while startup waits", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {

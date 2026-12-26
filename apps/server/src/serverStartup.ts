@@ -17,7 +17,9 @@ const layerServer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     // Before anything opens the database: one server per T3 home.
-    const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
+    const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath, {
+      handover: config.replaceable === true ? "offer" : "claim",
+    });
     yield* ServerOwnership.claimServerOwnerMachine(config.serverRuntimeStatePath);
 
     // fixPath rewrites PATH, so pin the launcher the shell chose before it does.
