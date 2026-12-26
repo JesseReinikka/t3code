@@ -16,12 +16,13 @@ if [ "${T3_FORK_RUNTIME_CONTAINER:-}" != 1 ]; then
     public.ecr.aws/docker/library/ubuntu:24.04 bash /src/fork/build-runtime.sh "$VERSION" /public-config.env
 fi
 
-NODE_VERSION=26.14.0
 OUT=/src/release-cli
 WORK=/work
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl git xz-utils zip unzip patchelf libatomic1 python3 build-essential jq >/dev/null
+# Upstream release jobs build with the exact engines.node version; the executables embed it.
+NODE_VERSION="$(jq -r .engines.node /src/package.json)"
 git config --global --add safe.directory /src
 
 mkdir -p "$WORK" && cd "$WORK"
@@ -44,7 +45,8 @@ for key in linux-x64 win32-x64; do
   grep " \*\?$name\$" upstream-SHA256SUMS | sed 's/ \*/  /' | sha256sum -c -
   mkdir -p "x-$key"
   if [ "$ext" = zip ]; then unzip -q "$name" -d "x-$key"; else tar -xzf "$name" -C "x-$key"; fi
-  cp -r "x-$key/t3-$UPSTREAM_VERSION-$key/resource-monitor/$key" monitor/
+  # Each archive has one root: t3-<version>-win32-x64 on Windows, unversioned t3-linux-x64 since 0.1.18.
+  cp -r "x-$key"/*/resource-monitor/"$key" monitor/
 done
 
 cd /src
