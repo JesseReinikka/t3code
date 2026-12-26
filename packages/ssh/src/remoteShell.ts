@@ -1,6 +1,6 @@
 import * as NodeBuffer from "node:buffer";
 
-import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 
 import { type SshAuthOptions, isSshAuthFailure } from "./auth.ts";
