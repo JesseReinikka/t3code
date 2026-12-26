@@ -5,7 +5,11 @@ import {
   linkOriginIsFenced,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import type { PeerLinkSummary, PeerLinkThreadInput } from "@t3tools/contracts/peerLink";
+import {
+  isSshPeerAddress,
+  type PeerLinkSummary,
+  type PeerLinkThreadInput,
+} from "@t3tools/contracts/peerLink";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
@@ -413,7 +417,8 @@ export function linkThroughRoutes(input: {
         viaEnvironmentId: host.environmentId,
         environmentId: link.environmentId,
         label: link.label,
-        urls: link.urls,
+        // An ssh:// address means the host's own SSH config, so only the host can use it.
+        urls: link.urls.filter((url) => !isSshPeerAddress(url)),
       });
     }
   }

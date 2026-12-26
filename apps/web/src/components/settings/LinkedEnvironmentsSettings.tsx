@@ -7,13 +7,14 @@ import {
 import {
   ANOTHER_ADDRESS,
   type LinkPairingInput,
+  linkNeedsPairingCode,
   linkPairing,
   staleLinkChoices,
   linkRequestFailureMessage,
 } from "@t3tools/client-runtime/link-request";
 import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
+import { isSshPeerAddress, type PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import {
   isAtomCommandInterrupted,
   atomCommandFailureMessage,
@@ -411,11 +412,14 @@ export function LinkEnvironmentDialog({
       : null;
   const linkBack = useLinkBackOffers(environmentId, targetId === null ? [] : [targetId], open);
   const backOffer = linkBack.offerFor(targetId);
+  const needsPairingCode = linkNeedsPairingCode(
+    (machine !== null && !needsAddress ? machine.urls[0] : address) ?? "",
+  );
   const ready =
     through !== null ||
     (selected !== null &&
       (!needsAddress || address.trim().length > 0) &&
-      (canMint || pairingCode.trim().length > 0));
+      (canMint || !needsPairingCode || pairingCode.trim().length > 0));
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) {
@@ -461,7 +465,8 @@ export function LinkEnvironmentDialog({
   };
   // Settles to the code to link with, or null after reporting why there is none.
   const resolvePairingCode = async () => {
-    if (!canMint || targetId === null) return pairingCode.trim();
+    // A code typed for an earlier address is never sent to an ssh:// one.
+    if (!canMint || targetId === null) return needsPairingCode ? pairingCode.trim() : "";
     const minted = await mintPairingCodeOn(targetId, access);
     if (Result.isSuccess(minted)) return minted.success;
     setMintFailed((failed) => new Set(failed).add(targetId));
@@ -498,9 +503,10 @@ export function LinkEnvironmentDialog({
               input: {
                 url,
                 ...(alternateUrls.length > 0 ? { alternateUrls } : {}),
-                // A typed address links alone: only this app's own addresses, or the machine the
-                // dialog opened for at its address, name a machine.
-                ...(machine !== null && !needsAddress
+                // A typed address links alone: only this app's own addresses, an ssh:// address
+                // typed for the picked machine, or the machine the dialog opened for at its
+                // address, name a machine.
+                ...(machine !== null && (!needsAddress || isSshPeerAddress(url))
                   ? { expectedEnvironmentId: machine.environmentId, expectedLabel: machine.label }
                   : prefilledExpected !== null
                     ? {
@@ -508,7 +514,7 @@ export function LinkEnvironmentDialog({
                         expectedLabel: prefilledExpected.label,
                       }
                     : {}),
-                pairingCode: code,
+                ...(code === "" ? {} : { pairingCode: code }),
                 access,
               },
             });
@@ -646,14 +652,23 @@ export function LinkEnvironmentDialog({
                       can reach. Enter its https or Tailscale address.
                     </T>
                   </span>
-                ) : null}
+                ) : (
+                  <span className="block text-xs text-muted-foreground">
+                    <T>
+                      Or enter <code>ssh://</code> and an SSH host to link over SSH with this
+                      environment's SSH keys. No pairing code needed.
+                    </T>
+                  </span>
+                )}
               </label>
             ) : null}
-            {needsAddress && through === null && address.trim() ? (
+            {needsAddress && through === null && address.trim() && needsPairingCode ? (
               <LinkAddressWarning address={address} />
             ) : null}
-            {selected === null || canMint || through !== null ? null : waiting !== null &&
-              machine !== null ? (
+            {selected === null ||
+            canMint ||
+            through !== null ||
+            !needsPairingCode ? null : waiting !== null && machine !== null ? (
               <LinkPairingWait
                 machine={machine}
                 pairing={waiting}

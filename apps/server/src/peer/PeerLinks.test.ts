@@ -6,6 +6,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -21,19 +22,25 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  linkTo,
   servePeer,
   type ServedPeer,
+  sshHosts,
 } from "./PeerLinks.testkit.ts";
+import type * as PeerSshRoutes from "./PeerSshRoutes.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
@@ -54,6 +61,16 @@ const ProbeToolkit = Toolkit.make(
     failure: OrchestratorMcpFailure,
     failureMode: "return",
   }),
+  Tool.make("modify", {
+    description: "A write.",
+    success: Schema.Boolean,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagementService.ThreadManagementService,
+    ],
+  }),
 );
 
 const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
@@ -73,24 +90,48 @@ const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
       new OrchestratorMcpFailure({ code: "thread_not_found", message: "No such thread." }),
     ),
   ),
+  modify: McpToolAccess.writes(() => Effect.succeed(true), { linkedCallers: "allowed" }),
 });
 
 const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
-  servePeer(descriptor, McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers));
+  servePeer(
+    descriptor,
+    McpHttpServer.toolkitRegistration(ProbeToolkit, probeHandlers).pipe(
+      // A linked caller has no thread here, so a write never reads one.
+      Layer.provide(
+        Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          getThreadShell: () => Effect.die("a linked caller has no thread here"),
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+      ),
+    ),
+  );
 
 /** Environment A, which links to B. */
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  sshRoutes?: Layer.Layer<PeerSshRoutes.PeerSshRoutes>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, sshRoutes).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
+      secrets: Context.get(context, ServerSecretStore.ServerSecretStore),
     })),
+  );
+
+/** Another links service on A's database and secrets, as `t3 environment link` builds its own. */
+const linksBeside = (a: Effect.Success<ReturnType<typeof makeA>>) =>
+  layerLinkingEnvironment(
+    laptop,
+    Layer.succeed(ServerSecretStore.ServerSecretStore, a.secrets),
+    Layer.succeed(SqlClient.SqlClient, a.sql),
+  ).pipe(
+    Layer.build,
+    Effect.map((context) => Context.get(context, PeerLinks.PeerLinks)),
   );
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
@@ -109,6 +150,45 @@ const probe = (
   });
 
 const linkedSessions = (b: ServedPeer) => b.linkedSessions;
+
+/** What `token` gets from B's own MCP server when it calls B's write tool directly. */
+const writeWith = (b: ServedPeer, token: string) =>
+  Effect.gen(function* () {
+    const post = (method: string, params: object, session = "") =>
+      HttpClient.execute(
+        HttpClientRequest.post(`${b.url}/mcp`).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: `Bearer ${token}`,
+            accept: "application/json, text/event-stream",
+            ...(session === "" ? {} : { "mcp-session-id": session }),
+          }),
+          HttpClientRequest.setBody(
+            HttpBody.text(
+              JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+              "application/json",
+            ),
+          ),
+        ),
+      );
+    const started = yield* post("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "retired-token-check", version: "1" },
+    });
+    if (started.status === 401) return "unauthorized";
+    yield* started.text;
+    const called = yield* post(
+      "tools/call",
+      { name: "modify", arguments: {} },
+      started.headers["mcp-session-id"],
+    );
+    if (called.status === 401) return "unauthorized";
+    const text = yield* called.text;
+    const answer = JSON.parse(text.startsWith("{") ? text : text.split("data:").at(-1)!) as {
+      readonly result?: { readonly isError?: boolean };
+    };
+    return answer.result !== undefined && answer.result.isError !== true ? "wrote" : "refused";
+  }).pipe(Effect.orDie, Effect.provide(FetchHttpClient.layer));
 
 /** Another environment on a socket of its own, answering as `descriptor`. */
 const serveApart = (descriptor: ExecutionEnvironmentDescriptor) =>
@@ -644,4 +724,367 @@ it.effect(
         ).toMatchObject({ urls: [b.url] });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** Links A to B over `route` at `access`, as linking again from Settings does. */
+const linkOver = (
+  route: "http" | "ssh",
+  a: Effect.Success<ReturnType<typeof makeA>>,
+  b: ServedPeer,
+  access: "full-access" | "read-only",
+) => (route === "ssh" ? a.links.link({ url: "ssh://box", access }) : linkTo(a.links, b, access));
+
+it.effect.each(["http", "ssh"] as const)(
+  "ends the previous session when a link is renewed with less access, then unlink ends the new one (%s)",
+  (route) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop, undefined, sshHosts({ box: b }));
+        yield* linkOver(route, a, b, "full-access");
+        const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+        expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+
+        yield* linkOver(route, a, b, "read-only");
+        const readOnly = (yield* a.links.resolve(box.environmentId)).token;
+
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+        expect(yield* writeWith(b, readOnly)).toBe("refused");
+        expect(yield* a.links.unlink(box.environmentId)).toEqual({
+          removed: true,
+          endedThere: true,
+        });
+        expect(yield* writeWith(b, readOnly)).toBe("unauthorized");
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+        expect(yield* linkedSessions(b)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each(["http", "ssh"] as const)(
+  "keeps a link unchanged when its peer cannot end the previous session (%s)",
+  (route) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop, undefined, sshHosts({ box: b }));
+        yield* linkOver(route, a, b, "full-access");
+        const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+        yield* Ref.set(b.revocationsFail, true);
+
+        const refused = yield* linkOver(route, a, b, "read-only").pipe(Effect.flip);
+
+        expect(refused).toMatchObject({ reason: "unreachable" });
+        expect(yield* a.links.get(box.environmentId)).toMatchObject(
+          Option.some({ access: "full-access" }),
+        );
+        expect((yield* a.links.resolve(box.environmentId)).token).toBe(fullAccess);
+        expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+        yield* Ref.set(b.revocationsFail, false);
+        yield* linkOver(route, a, b, "read-only");
+        expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("renewals from two clients at once leave one session there, the saved one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b, "full-access");
+
+      yield* Effect.all([linkTo(a.links, b, "full-access"), linkTo(a.links, b, "read-only")], {
+        concurrency: "unbounded",
+      });
+
+      const saved = (yield* a.links.resolve(box.environmentId)).token;
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, saved)).not.toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("renewals from two processes at once leave one session there, the saved one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const cli = yield* linksBeside(a);
+      yield* linkTo(a.links, b, "full-access");
+
+      const renewals = yield* Effect.forEach(
+        [linkTo(a.links, b, "full-access"), linkTo(cli, b, "read-only")],
+        Effect.exit,
+        { concurrency: "unbounded" },
+      );
+
+      expect(renewals.some(Exit.isSuccess)).toBe(true);
+      const saved = (yield* a.links.resolve(box.environmentId)).token;
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, saved)).not.toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** This machine's secret store, which fails to save while `failing` is set, as on a full disk. */
+const secretsFailingWhile = (failing: Ref.Ref<boolean>) =>
+  Layer.effect(
+    ServerSecretStore.ServerSecretStore,
+    Effect.map(ServerSecretStore.make, (store) =>
+      ServerSecretStore.ServerSecretStore.of({
+        ...store,
+        set: (name, value) =>
+          Effect.flatMap(Ref.get(failing), (fail) =>
+            fail
+              ? Effect.fail(
+                  new ServerSecretStore.SecretStorePersistError({ resource: name, cause: null }),
+                )
+              : store.set(name, value),
+          ),
+      }),
+    ),
+  );
+
+/** This machine's secret store, whose second save waits for `release` after signalling `saving`. */
+const secretsHeldWhileSaving = (
+  saving: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+) =>
+  Layer.effect(
+    ServerSecretStore.ServerSecretStore,
+    Effect.map(ServerSecretStore.make, (store) => {
+      let saves = 0;
+      return ServerSecretStore.ServerSecretStore.of({
+        ...store,
+        set: (name, value) =>
+          Effect.suspend(() =>
+            (saves += 1) === 2
+              ? Deferred.succeed(saving, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(store.set(name, value)),
+                )
+              : store.set(name, value),
+          ),
+      });
+    }),
+  );
+
+it.effect("ends the new session when a renewal cannot save its token", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const failing = yield* Ref.make(false);
+      const a = yield* makeA(laptop, secretsFailingWhile(failing));
+      yield* linkTo(a.links, b, "full-access");
+      yield* Ref.set(failing, true);
+
+      yield* linkTo(a.links, b, "read-only").pipe(Effect.flip);
+
+      expect(yield* linkedSessions(b)).toEqual([]);
+      yield* Ref.set(failing, false);
+      yield* linkTo(a.links, b, "read-only");
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("finishes a renewal whose caller goes away while it saves", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const saving = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const a = yield* makeA(laptop, secretsHeldWhileSaving(saving, release));
+      yield* linkTo(a.links, b, "full-access");
+      const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+      const renewal = yield* linkTo(a.links, b, "read-only").pipe(Effect.forkChild);
+
+      yield* Deferred.await(saving);
+      const interrupting = yield* Fiber.interrupt(renewal).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(interrupting);
+
+      expect(yield* a.links.get(box.environmentId)).toMatchObject(
+        Option.some({ access: "read-only" }),
+      );
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+      expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+      expect(yield* writeWith(b, (yield* a.links.resolve(box.environmentId)).token)).toBe(
+        "refused",
+      );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("ends a moved link's previous session only at the addresses it had", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const moved = yield* serveApart(box);
+      const a = yield* makeA(laptop);
+      yield* linkTo(a.links, b, "full-access");
+      const fullAccess = (yield* a.links.resolve(box.environmentId)).token;
+      const moveTo = (access: "read-only") =>
+        moved.auth.issuePairingCredential().pipe(
+          Effect.flatMap((pairing) =>
+            a.links.link({
+              url: moved.url,
+              pairingCode: pairing.credential,
+              access,
+              expectedEnvironmentId: box.environmentId,
+            }),
+          ),
+        );
+      yield* Ref.set(b.revocationsFail, true);
+
+      const refused = yield* moveTo("read-only").pipe(Effect.flip);
+
+      expect(refused).toMatchObject({ reason: "unreachable" });
+      expect(yield* a.links.get(box.environmentId)).toMatchObject(
+        Option.some({ urls: [b.url], access: "full-access" }),
+      );
+      expect(yield* writeWith(b, fullAccess)).toBe("wrote");
+      expect(yield* linkedSessions(moved)).toEqual([]);
+      yield* Ref.set(b.revocationsFail, false);
+      expect(yield* moveTo("read-only")).toMatchObject({ urls: [moved.url] });
+      expect(yield* writeWith(b, fullAccess)).toBe("unauthorized");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links over SSH with a pairing code issued there, and closes the forward on unlink", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { closed }));
+
+      const linked = yield* a.links.link({ url: "SSH://box/", access: "auto" });
+
+      expect(linked).toMatchObject({ environmentId: box.environmentId, urls: ["ssh://box"] });
+      expect((yield* a.links.resolve(box.environmentId)).url).toBe(b.url);
+      expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
+      expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
+      expect(yield* Ref.get(closed)).toEqual(["box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps a linked SSH host's forward when another spelling of it is refused", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(
+        laptop,
+        undefined,
+        sshHosts({ box: b, "me@box:22": b }, { closed, connections: { "me@box:22": "box" } }),
+      );
+      yield* a.links.link({ url: "ssh://box", access: "auto" });
+
+      const refused = yield* a.links
+        .link({ url: "ssh://me@box:22", access: "auto" })
+        .pipe(Effect.flip);
+
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(yield* Ref.get(closed)).toEqual([]);
+      expect((yield* a.links.resolve(box.environmentId)).url).toBe(b.url);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("closes the forward of an SSH link that fails", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const closed = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { closed }));
+
+      yield* a.links
+        .link({ url: "ssh://box", access: "auto", expectedEnvironmentId: laptop.environmentId })
+        .pipe(Effect.flip);
+
+      expect(yield* Ref.get(closed)).toEqual(["box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links over SSH to the picked machine although its forward is on this machine", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const forwardTo = (peer: ServedPeer) => peer.url.replace("127.0.0.1", "localhost");
+      const a = yield* makeA(laptop, undefined, sshHosts({ box: b }, { forwardTo }));
+
+      const linked = yield* a.links.link({
+        url: "ssh://box",
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+
+      expect(linked.urls).toEqual(["ssh://box"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "links a machine serving HTTP through its saved SSH routes, in order, without a code",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(
+          laptop,
+          undefined,
+          sshHosts({ "jesse@compute-agent": b, "jesse@compute-agent-ts": b }),
+        );
+
+        const linked = yield* a.links.link({
+          url: "ssh://jesse@compute-agent",
+          alternateUrls: ["ssh://jesse@compute-agent-ts"],
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+
+        expect(linked).toMatchObject({
+          environmentId: box.environmentId,
+          urls: ["ssh://jesse@compute-agent", "ssh://jesse@compute-agent-ts"],
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("links at its first address while an SSH alternate is offline", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop, undefined, sshHosts({}));
+      const pairing = yield* b.auth.issuePairingCredential();
+
+      const linked = yield* a.links.link({
+        url: b.url,
+        alternateUrls: ["ssh://offline"],
+        pairingCode: pairing.credential,
+        access: "auto",
+      });
+
+      expect(linked.urls).toEqual([b.url, "ssh://offline"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("needs a pairing code to link at an http or https address", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+
+      const refused = yield* a.links.link({ url: b.url, access: "auto" }).pipe(Effect.flip);
+
+      expect(refused.reason).toBe("pairing_rejected");
+      expect(yield* linkedSessions(b)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
