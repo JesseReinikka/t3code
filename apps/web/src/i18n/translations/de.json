@@ -13394,9 +13394,5 @@
   "7411bdeb7cecff5d": ["Alle anderen Clients auf ", ["environment"], " abmelden?"],
   "a3ba97233cdeb61c": ["Alle anderen Clients auf ", ["count"], " Umgebungen abmelden?"],
   "5effc6199cade99e": ["Verknüpfungen von anderen Rechnern funktionieren dann nicht mehr: ", ["machines"], "."],
-  "05de5d1179de534b": [
-    "Oder gib ",
-    { "t": "code", "i": 1, "c": "ssh://" },
-    " und einen SSH-Host ein, um über SSH mit den SSH-Schlüsseln dieser Umgebung zu verknüpfen. Kein Kopplungscode nötig."
-  ]
+  "05de5d1179de534b": ["Oder gib ", { "t": "code", "i": 1, "c": "ssh://" }, " und einen SSH-Host ein, um über SSH mit den SSH-Schlüsseln dieser Umgebung zu verknüpfen. Kein Kopplungscode nötig."]
 }

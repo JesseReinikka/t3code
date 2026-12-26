@@ -1,4 +1,5 @@
-import { type DesktopSshEnvironmentTarget, PeerLinkError } from "@t3tools/contracts";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as NetService from "@t3tools/shared/Net";
 import * as SshAuth from "@t3tools/ssh/auth";
 import { resolveSshConnectionKey } from "@t3tools/ssh/command";

@@ -1,6 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { sshPeerAddress, sshPeerDestination, sshTargetDestination } from "@t3tools/contracts";
+import {
+  sshPeerAddress,
+  sshPeerDestination,
+  sshTargetDestination,
+} from "@t3tools/contracts/peerLink";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

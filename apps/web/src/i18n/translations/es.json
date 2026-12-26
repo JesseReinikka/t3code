@@ -13140,9 +13140,5 @@
   "7411bdeb7cecff5d": ["¿Cerrar la sesión de los demás clientes en ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["¿Cerrar la sesión de los demás clientes en ", ["count"], " entornos?"],
   "5effc6199cade99e": ["Los vínculos de otros equipos dejan de funcionar: ", ["machines"], "."],
-  "05de5d1179de534b": [
-    "O introduce ",
-    { "t": "code", "i": 1, "c": "ssh://" },
-    " y un host SSH para vincular por SSH con las claves SSH de este entorno. No hace falta código de emparejamiento."
-  ]
+  "05de5d1179de534b": ["O introduce ", { "t": "code", "i": 1, "c": "ssh://" }, " y un host SSH para vincular por SSH con las claves SSH de este entorno. No hace falta código de emparejamiento."]
 }

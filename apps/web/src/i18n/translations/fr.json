@@ -13199,9 +13199,5 @@
   "7411bdeb7cecff5d": ["Déconnecter tous les autres clients sur ", ["environment"], " ?"],
   "a3ba97233cdeb61c": ["Déconnecter tous les autres clients sur ", ["count"], " environnements ?"],
   "5effc6199cade99e": ["Les liens d’autres machines cessent de fonctionner : ", ["machines"], "."],
-  "05de5d1179de534b": [
-    "Ou saisissez ",
-    { "t": "code", "i": 1, "c": "ssh://" },
-    " suivi d’un hôte SSH pour lier via SSH avec les clés SSH de cet environnement. Aucun code d’appairage n’est nécessaire."
-  ]
+  "05de5d1179de534b": ["Ou saisissez ", { "t": "code", "i": 1, "c": "ssh://" }, " suivi d’un hôte SSH pour lier via SSH avec les clés SSH de cet environnement. Aucun code d’appairage n’est nécessaire."]
 }
