@@ -72,9 +72,11 @@ T3 Code learns which machines stay online. A machine that is online less than 22
 
 ## Desktop-managed SSH
 
-In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux or Apple Silicon macOS host, starts or reuses a server, and manages port forwarding automatically.
+In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux, Apple Silicon macOS, or Windows host, starts or reuses a server, and manages port forwarding automatically.
 
-- Provider CLIs must be on a non-interactive login shell's `PATH` (check with `ssh user@example.com 'sh -lc "command -v claude codex"'`).
+- Windows hosts need OpenSSH Server and Windows PowerShell 5.1 (x64 or ARM64). T3 Code invokes PowerShell automatically; the SSH default shell can remain Command Prompt.
+- On Windows, check provider availability with `ssh user@example.com 'powershell.exe -NoProfile -Command "Get-Command claude,codex -ErrorAction SilentlyContinue"'`.
+- On Linux/macOS, provider CLIs must be on a non-interactive login shell's `PATH` (check with `ssh user@example.com 'sh -lc "command -v claude codex"'`).
 - For 2FA/Duo hosts on macOS/Linux, enable SSH `ControlMaster` in `~/.ssh/config` and open a terminal SSH session first.
 - Revoke unused SSH sessions in **Settings → Sharing & access** or `t3 auth session revoke <id>`.
 - If you open the T3 Code app on the host itself, or start `t3 serve` there, while a server started over SSH uses the host's default T3 home, that server hands the home over and shuts down, and the SSH environment reconnects to the new server. This interrupts work running on the SSH-started server. A server from a newer T3 Code version is left running, and the app explains how to stop it. A server started over SSH by a T3 Code release without handover can only be taken over by the app on a Linux or macOS host.

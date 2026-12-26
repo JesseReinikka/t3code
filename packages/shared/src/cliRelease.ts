@@ -4,6 +4,9 @@ import * as Schema from "effect/Schema";
 import { compareSemverVersions } from "./semver.ts";
 
 const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
+// Jesse's fork publishes the runtimes of its `X.Y.Z-combined.N` releases itself.
+const FORK_RELEASE_REPOSITORY = "JesseReinikka/t3code";
+const FORK_RELEASE_VERSION = /-combined\.\d+$/u;
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
@@ -42,13 +45,22 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
   return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
-const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
+/** The GitHub repository that publishes release `version`. */
+function releaseRepositoryOf(version: string): string {
+  return FORK_RELEASE_VERSION.test(version) ? FORK_RELEASE_REPOSITORY : CLI_RELEASE_REPOSITORY;
+}
 
-export function cliReleaseDownloadBaseUrl(
-  version: string,
-  baseUrl: string | undefined = CLI_RELEASE_DEFAULT_BASE_URL,
-): string {
-  return `${(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL).replace(/\/+$/, "")}/v${version}`;
+/** Where release `version` publishes its assets: `baseUrl` when set, else the GitHub releases of its repository. */
+export function cliReleaseBaseUrl(version: string, baseUrl?: string): string {
+  return baseUrl?.trim() || `https://github.com/${releaseRepositoryOf(version)}/releases/download`;
+}
+
+/** Whether fork release `version` is built on the upstream release `upstreamVersion`. */
+export function isForkReleaseOf(version: string, upstreamVersion: string): boolean {
+  return (
+    FORK_RELEASE_VERSION.test(version) &&
+    version.replace(FORK_RELEASE_VERSION, "") === upstreamVersion
+  );
 }
 
 /** `segments` added to `baseUrl`'s path, keeping its query, such as a signed mirror URL's token. */
@@ -59,12 +71,8 @@ export function releaseAssetUrl(baseUrl: string, ...segments: ReadonlyArray<stri
 }
 
 /** A file of release `version`, from `baseUrl` laid out as GitHub's release downloads. */
-export function cliReleaseAssetUrl(
-  version: string,
-  fileName: string,
-  baseUrl: string | undefined = CLI_RELEASE_DEFAULT_BASE_URL,
-): string {
-  return releaseAssetUrl(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL, `v${version}`, fileName);
+export function cliReleaseAssetUrl(version: string, fileName: string, baseUrl?: string): string {
+  return releaseAssetUrl(cliReleaseBaseUrl(version, baseUrl), `v${version}`, fileName);
 }
 
 export function parseChecksums(text: string): ReadonlyMap<string, string> {
@@ -137,9 +145,10 @@ export function acceptsTrackSwitchRelease(
   );
 }
 
-/** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
-export function cliReleaseIndexPageUrl(page: number, pageSize = 100): string {
-  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases?per_page=${pageSize}&page=${page}`;
+/** Page until the channel matches; nightlies can push preview/stable releases past the first page.
+ * A build of a fork release `forVersion` lists its fork's releases, the ones it can update to. */
+export function cliReleaseIndexPageUrl(page: number, pageSize = 100, forVersion = ""): string {
+  return `https://api.github.com/repos/${releaseRepositoryOf(forVersion)}/releases?per_page=${pageSize}&page=${page}`;
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. */

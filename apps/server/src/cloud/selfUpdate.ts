@@ -326,7 +326,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       if ((yield* readAlwaysOn(secrets)) !== true) return;
       if (yield* Ref.get(installing)) return;
       const targetVersion = yield* mirror === undefined
-        ? resolveNewestVersion(channel)
+        ? resolveNewestVersion(channel, packageJson.version)
         : resolveMirrorVersion(mirror, channel);
       if (
         !isExactServiceVersion(targetVersion) ||

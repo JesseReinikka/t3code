@@ -111,12 +111,28 @@ it.effect("authenticates each release page until the requested channel is found"
       const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
     });
-    const version = yield* resolveNewestVersion("stable").pipe(
+    const version = yield* resolveNewestVersion("stable", "1.2.2").pipe(
       Effect.provideService(HostProcess.Environment, { GH_TOKEN: "gh-token" }),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
     assert.equal(version, "1.2.3");
     assert.deepStrictEqual(pages, ["1/20", "1/100", "2/100"]);
+  }),
+);
+
+it.effect("a fork build finds its newest release among the fork's releases", () =>
+  Effect.gen(function* () {
+    const httpClient = HttpClient.make((request) => {
+      assert.equal(new URL(request.url).pathname, "/repos/JesseReinikka/t3code/releases");
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json([{ tag_name: "v0.1.17-combined.2" }])),
+      );
+    });
+    const version = yield* resolveNewestVersion("stable", "0.1.17-combined.1").pipe(
+      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+    );
+    assert.equal(version, "0.1.17-combined.2");
   }),
 );
 
